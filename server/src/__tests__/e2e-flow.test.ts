@@ -200,6 +200,17 @@ describe('End-to-End Multi-Client Socket.IO Flow', () => {
       expect(ttsEvents.length).toBeGreaterThanOrEqual(1);
 
       // 6. Exploration action + 3s +1 React + 3rd player rejection
+      const runeFlashPromise = new Promise<{ abilityId?: string; runeName?: string }>((resolve) => {
+        tv.once('combat:action_event', (ev) => resolve(ev));
+      });
+      const exploreHeal = await new Promise<{ ok: boolean }>((resolve) => {
+        p1.emit('explore:cast_rune', { roomCode, abilityId: 'first_aid' }, resolve);
+      });
+      expect(exploreHeal.ok).toBe(true);
+      const runeFlashEv = await runeFlashPromise;
+      expect(runeFlashEv.abilityId).toBe('first_aid');
+      expect(runeFlashEv.runeName).toBe('First Aid Rune');
+
       const leadRes = await new Promise<{ ok: boolean }>((resolve) => {
         p1.emit('explore:submit_action', { roomCode, source: 'text', text: 'I kick the altar!' }, resolve);
       });
@@ -222,9 +233,16 @@ describe('End-to-End Multi-Client Socket.IO Flow', () => {
       expect(sentCounter.ok).toBe(true);
       await afterCounter;
 
-      // 7. Door pause via +1 React
-      const doorTarget =
-        exploreSnap.dungeonGraph!.rooms[exploreSnap.currentRoomId!]!.doors[0]!.targetRoomId;
+      // 7. Monster gatekeeping blocks unvisited forward door -> clear room -> Door pause via +1 React
+      const liveRoomForDoor = app.roomManager.rooms.get(roomCode)!;
+      const startRoomRef = liveRoomForDoor.dungeonGraph!.rooms[exploreSnap.currentRoomId!]!;
+      const doorTarget = startRoomRef.doors[0]!.targetRoomId;
+      const blockedDoor = await new Promise<{ ok: boolean }>((resolve) => {
+        p1.emit('explore:enter_door', { roomCode, targetRoomId: doorTarget }, resolve);
+      });
+      expect(blockedDoor.ok).toBe(false);
+
+      startRoomRef.cleared = true;
       const openDoor = await new Promise<{ ok: boolean }>((resolve) => {
         p1.emit('explore:enter_door', { roomCode, targetRoomId: doorTarget }, resolve);
       });
@@ -234,6 +252,7 @@ describe('End-to-End Multi-Client Socket.IO Flow', () => {
       });
       expect(pauseDoor.ok).toBe(true);
       expect(app.roomManager.rooms.get(roomCode)?.currentRoomId).toBe(exploreSnap.currentRoomId);
+      startRoomRef.cleared = false;
 
       // 7b. Post-room recovery Rune casting (First Aid Rune during exploration!)
       const heroChar = Object.values(exploreSnap.characters)[0]!;

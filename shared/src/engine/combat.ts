@@ -4,7 +4,7 @@ import {
   getSignatureRankForLevel,
   PERK_MILESTONE_LEVELS,
 } from '../data/classes.js';
-import { DIFFICULTY_CONFIGS } from '../data/difficulty.js';
+import { DIFFICULTY_CONFIGS, getBossPartyScale } from '../data/difficulty.js';
 import {
   addItemToInventory,
   CONSUMABLE_DEFS,
@@ -22,6 +22,7 @@ import type {
   PersonalLootAward,
 } from '../types/combat.js';
 import type {
+  AbilityDef,
   CharacterDoc,
   DamageKind,
   Difficulty,
@@ -37,6 +38,25 @@ export function tileKey(x: number, y: number): string {
 
 export function manhattanDistance(a: TileCoord, b: TileCoord): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+/** 8-way grid distance: range 1 covers all 8 surrounding tiles including diagonals. */
+export function chebyshevDistance(a: TileCoord, b: TileCoord): number {
+  return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+/** True if any living opposing unit stands within 8-way melee adjacency (Chebyshev <= 1). */
+export function isRangedThreatened(
+  attacker: Pick<CombatUnit, 'kind' | 'x' | 'y'>,
+  units: Record<string, CombatUnit>,
+): boolean {
+  return Object.values(units).some(
+    (other) =>
+      other.kind !== attacker.kind &&
+      other.hp > 0 &&
+      !other.isDowned &&
+      chebyshevDistance(attacker, other) <= 1,
+  );
 }
 
 export function getUnitEffectiveAttack(unit: CombatUnit): number {
@@ -69,11 +89,22 @@ export function getUnitEffectiveMagicDef(unit: CombatUnit): number {
   );
 }
 
-export function getUnitEffectiveMove(unit: CombatUnit): number {
+export function getUnitEffectiveMove(unit: Pick<CombatUnit, 'moveRange' | 'buffs'>): number {
   return Math.max(
     1,
     unit.moveRange + unit.buffs.reduce((sum, b) => sum + (b.moveMod ?? 0), 0),
   );
+}
+
+/** First Aid Rune dynamically reaches the hero's live movement range; other Runes use their static range. */
+export function getEffectiveAbilityRange(
+  ability: Pick<AbilityDef, 'id' | 'range'>,
+  unit?: Pick<CombatUnit, 'moveRange' | 'buffs'>,
+): number {
+  if (ability.id === 'first_aid' && unit) {
+    return getUnitEffectiveMove(unit);
+  }
+  return ability.range;
 }
 
 /** Bresenham line-of-sight check; perimeter walls & obstacles block sight. */
@@ -114,7 +145,7 @@ export function hasLineOfSight(
 export function getReachableTiles(
   unit: CombatUnit,
   state: Pick<CombatState, 'width' | 'height' | 'obstacles' | 'units'>,
-  options?: { ignoreEnemyCollision?: boolean },
+  options?: { ignoreEnemyCollision?: boolean; moveRangeOverride?: number },
 ): TileCoord[] {
   const obstacleSet = new Set(state.obstacles.map((o) => tileKey(o.x, o.y)));
   const occupiedByOther = new Map<string, CombatUnit>();
@@ -124,7 +155,7 @@ export function getReachableTiles(
     occupiedByOther.set(tileKey(other.x, other.y), other);
   }
 
-  const moveRange = getUnitEffectiveMove(unit);
+  const moveRange = options?.moveRangeOverride ?? getUnitEffectiveMove(unit);
   const visited = new Map<string, number>();
   const queue: Array<{ x: number; y: number; dist: number }> = [
     { x: unit.x, y: unit.y, dist: 0 },
@@ -230,6 +261,57 @@ export function getAoeTiles(center: TileCoord, radius: number, width: number, he
   return tiles;
 }
 
+/** Finds the closest open 8-way adjacent tile next to `target` reachable within `dashRange`. */
+export function findDashLandingTile(
+  actor: CombatUnit,
+  target: TileCoord,
+  dashRange: number,
+  state: Pick<CombatState, 'width' | 'height' | 'obstacles' | 'units'>,
+  options?: { ignoreEnemyCollision?: boolean },
+): TileCoord | null {
+  if (chebyshevDistance(actor, target) <= 1) {
+    return { x: actor.x, y: actor.y };
+  }
+  if (chebyshevDistance(actor, target) > dashRange + 1) {
+    return null;
+  }
+  const reachable = getReachableTiles(actor, state, {
+    ignoreEnemyCollision: options?.ignoreEnemyCollision,
+    moveRangeOverride: dashRange,
+  });
+  const candidates = reachable.filter(
+    (t) => chebyshevDistance(t, target) === 1 && (t.x !== target.x || t.y !== target.y),
+  );
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const distA = manhattanDistance(actor, a);
+    const distB = manhattanDistance(actor, b);
+    if (distA !== distB) return distA - distB;
+    const orthoA = manhattanDistance(a, target) === 1 ? 0 : 1;
+    const orthoB = manhattanDistance(b, target) === 1 ? 0 : 1;
+    if (orthoA !== orthoB) return orthoA - orthoB;
+    if (a.y !== b.y) return a.y - b.y;
+    return a.x - b.x;
+  });
+
+  return candidates[0] ?? null;
+}
+
+/** Returns all living opposing units reachable by a gap-closer Rune with `dashRange`. */
+export function getValidDashTargets(
+  actor: CombatUnit,
+  dashRange: number,
+  state: Pick<CombatState, 'width' | 'height' | 'obstacles' | 'units'>,
+  options?: { ignoreEnemyCollision?: boolean },
+): CombatUnit[] {
+  return Object.values(state.units).filter((u) => {
+    if (u.kind === actor.kind) return false;
+    if (u.hp <= 0 || u.isDowned) return false;
+    return findDashLandingTile(actor, { x: u.x, y: u.y }, dashRange, state, options) !== null;
+  });
+}
+
 export function getValidEnemyTargets(
   attacker: CombatUnit,
   fromTile: TileCoord,
@@ -239,7 +321,7 @@ export function getValidEnemyTargets(
   return Object.values(state.units).filter((u) => {
     if (u.kind === attacker.kind) return false;
     if (u.hp <= 0 || u.isDowned) return false;
-    const dist = manhattanDistance(fromTile, { x: u.x, y: u.y });
+    const dist = chebyshevDistance(fromTile, { x: u.x, y: u.y });
     if (dist > range) return false;
     if (range > 1 && !hasLineOfSight(fromTile, { x: u.x, y: u.y }, state.obstacles)) {
       return false;
@@ -248,7 +330,13 @@ export function getValidEnemyTargets(
   });
 }
 
-/** Deterministic d20 attack/magic roll vs AC or Magic Defense with Lucky & Nat 20/1 rules. */
+/**
+ * Model 2 rare-miss d20 impact roll with armor/Magic Defense mitigation & overflow penetration:
+ * - Natural 1: Miss (0 dmg; Halfling Lucky auto-rerolls first Nat 1 per combat)
+ * - 2–4: Glancing Hit (75% base dmg before armor mitigation)
+ * - 5–19: Solid Hit (100% base dmg before armor mitigation)
+ * - Natural 20: Critical Hit (2x damage dice, bypasses all armor mitigation)
+ */
 export function rollAttack(params: {
   attacker: CombatUnit;
   defender: CombatUnit;
@@ -256,6 +344,7 @@ export function rollAttack(params: {
   damageDice: { count: number; sides: number; flat?: number };
   bonusDamage?: number;
   damageMultiplier?: number;
+  closeQuartersPenalty?: number;
   rng: Rng;
 }): AttackRollResult {
   const { attacker, defender, damageKind, damageDice, rng } = params;
@@ -271,9 +360,11 @@ export function rollAttack(params: {
 
   const markedBonus =
     defender.buffs.some((b) => b.markTarget) && attacker.kind === 'hero' ? 2 : 0;
+  const closeQuartersPenalty = Math.max(0, params.closeQuartersPenalty ?? 0);
   const modifier =
     (damageKind === 'magic' ? getUnitEffectiveMagic(attacker) : getUnitEffectiveAttack(attacker)) +
-    markedBonus;
+    markedBonus -
+    closeQuartersPenalty;
   const targetDefense =
     damageKind === 'magic'
       ? getUnitEffectiveMagicDef(defender)
@@ -283,16 +374,38 @@ export function rollAttack(params: {
 
   const isCrit = rawD20 === 20;
   const isFumble = rawD20 === 1;
-  const hit = isCrit || (!isFumble && total >= targetDefense);
+  const isGlancing = !isCrit && !isFumble && rawD20 >= 2 && rawD20 <= 4;
+  const hit = !isFumble;
 
   let damage = 0;
+  let armorMitigated = 0;
+  let mitigationPercent = 0;
+  let penetrationBonus = 0;
+
   if (hit) {
     const diceCount = isCrit ? damageDice.count * 2 : damageDice.count;
     const baseRoll = rng.rollDice(diceCount, damageDice.sides, damageDice.flat ?? 0).total;
     const rawDmg = baseRoll + (params.bonusDamage ?? 0);
-    const scaled = Math.round(rawDmg * (params.damageMultiplier ?? 1));
-    const mitigated = defender.isDefending ? Math.max(1, Math.floor(scaled * 0.7)) : Math.max(1, scaled);
-    damage = mitigated;
+    const scaled = Math.max(1, Math.round(rawDmg * (params.damageMultiplier ?? 1)));
+    const afterImpact = isGlancing ? Math.max(1, Math.round(scaled * 0.75)) : scaled;
+
+    let afterArmor = afterImpact;
+    if (!isCrit) {
+      const defenseGap = targetDefense - (modifier + 6);
+      if (defenseGap > 0) {
+        mitigationPercent = Math.min(45, defenseGap * 4);
+        armorMitigated = Math.floor((afterImpact * mitigationPercent) / 100);
+        afterArmor = Math.max(1, afterImpact - armorMitigated);
+      } else {
+        const overflow = modifier - (targetDefense - 6);
+        if (overflow > 0) {
+          penetrationBonus = Math.floor(overflow / 2);
+          afterArmor = afterImpact + penetrationBonus;
+        }
+      }
+    }
+
+    damage = defender.isDefending ? Math.max(1, Math.floor(afterArmor * 0.7)) : Math.max(1, afterArmor);
   }
 
   return {
@@ -306,9 +419,14 @@ export function rollAttack(params: {
     targetDefense,
     defenseStat,
     hit,
+    isGlancing,
     isCrit,
     isFumble,
     damage,
+    armorMitigated,
+    mitigationPercent,
+    penetrationBonus,
+    closeQuartersPenalty,
   };
 }
 
@@ -388,6 +506,8 @@ export function createCombatState(params: {
 }): CombatState {
   const rng = params.rng ?? defaultRng;
   const diff = DIFFICULTY_CONFIGS[params.difficulty];
+  const partySize = Math.max(1, params.characters.length);
+  const bossScale = getBossPartyScale(partySize);
   const units: Record<string, CombatUnit> = {};
 
   params.characters.forEach((char, idx) => {
@@ -439,7 +559,9 @@ export function createCombatState(params: {
       y: Math.min(params.room.height - 2, 2 + i),
     };
     const unitId = `enemy:${i}:${def.id}`;
-    const scaledHp = Math.max(6, Math.round(def.hp * diff.enemyHpMultiplier));
+    const scaledHp = def.isBoss
+      ? Math.max(10, Math.round(def.hp * diff.enemyHpMultiplier * bossScale.hpMult))
+      : Math.max(6, Math.round(def.hp * diff.enemyHpMultiplier));
     units[unitId] = {
       id: unitId,
       kind: 'enemy',
@@ -510,6 +632,10 @@ export function createCombatState(params: {
     bloodTapUsedThisTurn: false,
     isAmbush: params.isAmbush,
     isBossFight: params.room.roomType === 'boss' && !params.isAmbush,
+    partySize,
+    heroesActedThisRound: 0,
+    bossLegendaryUsedThisRound: false,
+    bossReinforcementsCalled: 0,
     victorySummary: null,
   };
 }

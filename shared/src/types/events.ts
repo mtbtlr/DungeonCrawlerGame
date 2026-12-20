@@ -247,6 +247,8 @@ export interface ClientToServerEvents {
     data: { roomCode: string; targetRoomId: string },
     cb: (res: ActionAck) => void,
   ) => void;
+  'explore:disarm_trap': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
+  'explore:examine_lore': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
   'explore:react': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
   'explore:submit_react_voice': (
     data: { roomCode: string; audioBase64: string; mimeType: string },

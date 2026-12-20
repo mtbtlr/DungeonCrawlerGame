@@ -8,6 +8,7 @@ export * from './data/races.js';
 export * from './data/items.js';
 export * from './data/monsters.js';
 export * from './data/difficulty.js';
+export * from './data/runes.js';
 
 export * from './engine/rng.js';
 export * from './engine/stats.js';

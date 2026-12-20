@@ -51,7 +51,8 @@ export interface AbilityDef {
   hpCost?: number;
   kind: DamageKind;
   targetType: AbilityTargetType;
-  range: number; // Manhattan tiles (0 = self)
+  range: number; // Chebyshev tiles (0 = self; 1 = 8-way melee)
+  dashRange?: number; // Optional gap-closer dash distance in tiles before melee strike
   aoeRadius?: number; // 1 = 3x3
   damageDice?: { count: number; sides: number; flat?: number };
   healDice?: { count: number; sides: number; flat?: number };
@@ -292,6 +293,27 @@ export interface TileCoord {
   y: number;
 }
 
+export type DoorDirection = 'north' | 'south' | 'east' | 'west';
+
+export type DungeonRoomType =
+  | 'entry'
+  | 'combat'
+  | 'puzzle'
+  | 'treasure'
+  | 'trap'
+  | 'story'
+  | 'boss';
+
+export interface RoomTrap {
+  name: string;
+  description: string;
+  stat: 'perception' | 'dexterity' | 'arcana';
+  dc: number;
+  damageDice: { count: number; sides: number; flat?: number };
+  disarmed: boolean;
+  triggered: boolean;
+}
+
 export interface DungeonProp {
   id: string;
   kind: 'chest' | 'altar' | 'lever' | 'statue' | 'torch' | 'rubble';
@@ -305,6 +327,7 @@ export interface DungeonProp {
 export interface DungeonDoor {
   id: string;
   targetRoomId: string;
+  direction?: DoorDirection;
   label: string;
   x: number;
   y: number;
@@ -315,9 +338,11 @@ export interface DungeonRoom {
   id: string;
   name: string;
   index: number;
-  roomType: 'entry' | 'combat' | 'puzzle' | 'boss';
-  width: number; // 10..14
-  height: number; // 8..10
+  roomType: DungeonRoomType;
+  gridX?: number;
+  gridY?: number;
+  width: number; // 18..22
+  height: number; // 12..14
   obstacles: TileCoord[];
   props: DungeonProp[];
   doors: DungeonDoor[];
@@ -328,6 +353,9 @@ export interface DungeonRoom {
   visited: boolean;
   inspected: boolean;
   looted: boolean;
+  trap?: RoomTrap;
+  storyBeat?: string;
+  storyDiscovered?: boolean;
   transitionStory?: string;
   description: string;
 }

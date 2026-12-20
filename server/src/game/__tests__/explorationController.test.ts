@@ -185,7 +185,12 @@ describe('ExplorationController — 3s +1 React & Rest', () => {
       },
     });
 
-    const nextRoomId = f.room.dungeonGraph!.rooms[f.room.currentRoomId!]!.doors[0]!.targetRoomId;
+    const startRoom = f.room.dungeonGraph!.rooms[f.room.currentRoomId!]!;
+    startRoom.cleared = true;
+    const nextRoomId = startRoom.doors[0]!.targetRoomId;
+    const nextRoom = f.room.dungeonGraph!.rooms[nextRoomId]!;
+    nextRoom.cleared = false;
+    nextRoom.monsterIds = ['goblin_scout'];
     expect(ctrl.initiateEnterDoor(f.room, 'u1', nextRoomId).ok).toBe(true);
     expect(ctrl.claimReact(f.room, 'u2').ok).toBe(true);
     expect(f.room.currentRoomId).toBe('room_1'); // paused for prep!
@@ -280,5 +285,141 @@ describe('ExplorationController — 3s +1 React & Rest', () => {
 
     // Trying to re-open the same chest fails cleanly
     expect((await ctrl.interactWithProp(f.room, 'u1', chest.id)).ok).toBe(false);
+  });
+
+  it('bars unvisited forward doors while monsters live, allows retreat, and preserves cleared room state on backtracking', async () => {
+    const f = makeFixture();
+    const ctrl = new ExplorationController({
+      ai: new MockAiDmProvider(),
+      emitter: f.emitter,
+      rng: createSeededRng(7),
+      onStartCombat: async (_r, opts) => {
+        f.combatStarts.push(opts);
+      },
+    });
+    const startRoom = f.room.dungeonGraph!.rooms[f.room.currentRoomId!]!;
+    const nextRoomId = startRoom.doors[0]!.targetRoomId;
+    const nextRoom = f.room.dungeonGraph!.rooms[nextRoomId]!;
+
+    // Forward door to unvisited room blocked while living monsters exist!
+    expect(startRoom.cleared).toBe(false);
+    const blocked = ctrl.initiateEnterDoor(f.room, 'u1', nextRoomId);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toMatch(/defeat the monsters/i);
+
+    // Clear start room, enter nextRoom, then backtrack to startRoom -> no respawn / no first-entry narration!
+    startRoom.cleared = true;
+    startRoom.looted = true;
+    for (const p of startRoom.props) {
+      if (p.kind === 'chest') p.interacted = true;
+    }
+    const enterRes = ctrl.initiateEnterDoor(f.room, 'u1', nextRoomId);
+    expect(enterRes.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(REACT_WINDOW_MS + 10);
+    expect(f.room.currentRoomId).toBe(nextRoomId);
+    expect(nextRoom.visited).toBe(true);
+
+    // Retreat allowed even if nextRoom has monsters!
+    nextRoom.cleared = false;
+    nextRoom.monsterIds = ['goblin_scout'];
+    const retreatRes = ctrl.initiateEnterDoor(f.room, 'u1', startRoom.id);
+    expect(retreatRes.ok).toBe(true);
+    f.combatStarts.length = 0;
+    await vi.advanceTimersByTimeAsync(REACT_WINDOW_MS + 10);
+    expect(f.room.currentRoomId).toBe(startRoom.id);
+    expect(f.combatStarts).toHaveLength(0);
+    expect(startRoom.cleared).toBe(true);
+    expect(startRoom.looted).toBe(true);
+    expect(f.logs.some((l) => l.text.includes(`returns to ${startRoom.name}`))).toBe(true);
+  });
+
+  it('supports Trap disarm/spring (non-lethal), Story lore boon once, and Treasure vault drops', async () => {
+    const f = makeFixture();
+    const graph = f.room.dungeonGraph!;
+    const trapRoom = Object.values(graph.rooms).find((r) => r.roomType === 'trap')!;
+    const storyRoom = Object.values(graph.rooms).find((r) => r.roomType === 'story')!;
+    const treasureRoom = Object.values(graph.rooms).find((r) => r.roomType === 'treasure')!;
+
+    // 1. Trap disarm success (high roll)
+    f.room.currentRoomId = trapRoom.id;
+    const xpBefore = f.room.characters['c1']!.xp;
+    const ctrlPass = new ExplorationController({
+      ai: new MockAiDmProvider(),
+      emitter: f.emitter,
+      rng: { next: () => 0.99, int: () => 20, rollDice: () => ({ rolls: [6], total: 6 }) },
+      onStartCombat: async () => {},
+    });
+    expect((await ctrlPass.disarmTrap(f.room, 'u1')).ok).toBe(true);
+    expect(trapRoom.trap!.disarmed).toBe(true);
+    expect(f.room.characters['c1']!.xp).toBeGreaterThan(xpBefore);
+    expect((await ctrlPass.disarmTrap(f.room, 'u1')).ok).toBe(false);
+
+    // 2. Trap disarm failure -> non-lethal chip damage (floor 1 HP)
+    trapRoom.trap!.disarmed = false;
+    trapRoom.trap!.triggered = false;
+    f.room.characters['c1']!.currentHp = 2;
+    const ctrlFail = new ExplorationController({
+      ai: new MockAiDmProvider(),
+      emitter: f.emitter,
+      rng: { next: () => 0.01, int: () => 1, rollDice: () => ({ rolls: [6], total: 9 }) },
+      onStartCombat: async () => {},
+    });
+    expect((await ctrlFail.disarmTrap(f.room, 'u1')).ok).toBe(true);
+    expect(trapRoom.trap!.triggered).toBe(true);
+    expect(f.room.characters['c1']!.currentHp).toBe(1);
+
+    // 3. Story lore monument -> one-time boon, second call rejected
+    f.room.currentRoomId = storyRoom.id;
+    f.room.characters['c1']!.currentHp = 5;
+    f.room.characters['c1']!.currentMp = 1;
+    expect((await ctrlPass.examineLore(f.room, 'u1')).ok).toBe(true);
+    expect(storyRoom.storyDiscovered).toBe(true);
+    expect(f.room.characters['c1']!.currentHp).toBeGreaterThan(5);
+    expect((await ctrlPass.examineLore(f.room, 'u1')).ok).toBe(false);
+
+    // 4. Treasure room vault chest -> awards gold to EVERY hero
+    f.room.currentRoomId = treasureRoom.id;
+    const vaultChest = treasureRoom.props.find((p) => p.kind === 'chest')!;
+    f.room.heroPositions['c1'] = { x: vaultChest.x - 1, y: vaultChest.y };
+    const c2GoldBefore = f.room.characters['c2']!.gold;
+    expect((await ctrlPass.interactWithProp(f.room, 'u1', vaultChest.id)).ok).toBe(true);
+    expect(f.room.characters['c2']!.gold).toBeGreaterThanOrEqual(c2GoldBefore + 30);
+    expect(treasureRoom.looted).toBe(true);
+  });
+
+  it('transitions rooms immediately without blocking on pending TTS synthesis', async () => {
+    const f = makeFixture();
+    let resolveTts!: (val: { audioBase64: string; mimeType: string }) => void;
+    const pendingTts = new Promise<{ audioBase64: string; mimeType: string }>((res) => {
+      resolveTts = res;
+    });
+    const slowAi = new MockAiDmProvider();
+    vi.spyOn(slowAi, 'synthesizeSpeech').mockReturnValue(pendingTts);
+
+    const ctrl = new ExplorationController({
+      ai: slowAi,
+      emitter: f.emitter,
+      rng: createSeededRng(99),
+      onStartCombat: async (_r, opts) => {
+        f.combatStarts.push(opts);
+      },
+    });
+    const startRoom = f.room.dungeonGraph!.rooms[f.room.currentRoomId!]!;
+    startRoom.cleared = true;
+    const nextRoomId = startRoom.doors[0]!.targetRoomId;
+
+    const enter = ctrl.initiateEnterDoor(f.room, 'u1', nextRoomId);
+    expect(enter.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(REACT_WINDOW_MS + 10);
+
+    // Room has ALREADY transitioned & hydrated/started combat while TTS is still pending!
+    expect(f.room.currentRoomId).toBe(nextRoomId);
+    const hydratedOrStarted =
+      vi.mocked(f.emitter.broadcastHydrate).mock.calls.length > 0 || f.combatStarts.length > 0;
+    expect(hydratedOrStarted).toBe(true);
+
+    // Resolve TTS afterwards cleanly
+    resolveTts({ audioBase64: 'QUJD', mimeType: 'audio/wav' });
+    await Promise.resolve();
   });
 });

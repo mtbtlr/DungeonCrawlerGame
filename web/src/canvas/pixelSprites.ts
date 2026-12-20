@@ -1,8 +1,9 @@
-import type {
-  ClassId,
-  CombatVfxKind,
-  DungeonProp,
-  MonsterArchetype,
+import {
+  getRuneGlyph,
+  type ClassId,
+  type CombatVfxKind,
+  type DungeonProp,
+  type MonsterArchetype,
 } from '@dungeon/shared';
 import { getBiomePalette, type BiomePalette } from './biomes.js';
 
@@ -244,13 +245,34 @@ export function drawPropSprite(
     px(ctx, x, y, u, 9, 5 + (flicker > 0.5 ? 0 : 1), 6, 5, palette.torchMid);
     px(ctx, x, y, u, 11, 6, 2, 3, palette.torchCore);
   } else if (prop.kind === 'chest') {
+    const isVault = prop.label.toLowerCase().includes('vault');
     px(ctx, x, y, u, 4, 18, 16, 3, 'rgba(0,0,0,0.4)');
-    px(ctx, x, y, u, 4, 10, 16, 9, '#73411e');
-    px(ctx, x, y, u, 4, 7, 16, 4, '#a6622f');
-    px(ctx, x, y, u, 5, 8, 14, 1, '#c98249');
-    px(ctx, x, y, u, 4, 11, 16, 2, '#f5c156');
+    px(ctx, x, y, u, 4, 10, 16, 9, isVault ? '#8a4f1b' : '#73411e');
+    px(ctx, x, y, u, 4, 7, 16, 4, isVault ? '#d98a2b' : '#a6622f');
+    px(ctx, x, y, u, 5, 8, 14, 1, isVault ? '#ffd561' : '#c98249');
+    px(ctx, x, y, u, 4, 11, 16, 2, isVault ? '#ffe066' : '#f5c156');
     px(ctx, x, y, u, 10, 10, 4, 5, '#ffe07a');
     px(ctx, x, y, u, 11, 12, 2, 2, '#613c08');
+  } else if (prop.kind === 'statue') {
+    // Glowing Lore Monument
+    const cx = x + size / 2;
+    const cy = y + size * 0.45;
+    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, size * 1.15);
+    grad.addColorStop(0, 'rgba(120, 240, 216, 0.38)');
+    grad.addColorStop(1, 'rgba(120, 240, 216, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - size, cy - size, size * 2, size * 2);
+
+    px(ctx, x, y, u, 4, 16, 16, 5, '#4b5563');
+    px(ctx, x, y, u, 6, 4, 12, 13, '#7b8794');
+    px(ctx, x, y, u, 8, 6, 8, 9, '#9aa5b1');
+    px(ctx, x, y, u, 10, 8, 4, 5, prop.interacted ? '#4b5563' : '#78f0d8');
+  } else if (prop.kind === 'lever') {
+    // Trap mechanism pedestal
+    px(ctx, x, y, u, 5, 14, 14, 6, '#3e2d28');
+    px(ctx, x, y, u, 8, 11, 8, 4, '#6b4d42');
+    px(ctx, x, y, u, 11, 5, 2, 7, prop.interacted ? '#46c88a' : '#ffad5e');
+    px(ctx, x, y, u, 9, 4, 6, 3, prop.interacted ? '#b9f6ca' : '#ff5d6c');
   } else if (prop.kind === 'altar') {
     // Glowing rune altar
     const cx = x + size / 2;
@@ -643,4 +665,143 @@ export function drawDeathDissolveVfx(
     ctx.fillRect(sx, sy, sq, sq);
   }
   ctx.restore();
+}
+
+export interface RuneFlashMetrics {
+  alpha: number;
+  scale: number;
+  ringRadiusFactor: number;
+}
+
+/** Pure lifecycle metrics for TV Rune Flash: scale-in (0..0.2), pulse hold (0.2..0.7), fade-out (0.7..1.0). */
+export function computeRuneFlashMetrics(rawT: number): RuneFlashMetrics {
+  const t = Math.max(0, Math.min(1, rawT));
+  if (t < 0.2) {
+    const p = t / 0.2;
+    const easeOut = 1 - (1 - p) * (1 - p);
+    return {
+      alpha: easeOut,
+      scale: 0.45 + easeOut * 0.55,
+      ringRadiusFactor: 0.65 + easeOut * 0.45,
+    };
+  }
+  if (t <= 0.7) {
+    const p = (t - 0.2) / 0.5;
+    const pulse = Math.sin(p * Math.PI * 2) * 0.04;
+    return {
+      alpha: 0.96,
+      scale: 1 + pulse,
+      ringRadiusFactor: 1.1 + p * 0.2,
+    };
+  }
+  const p = (t - 0.7) / 0.3;
+  return {
+    alpha: Math.max(0, 1 - p),
+    scale: 1 + p * 0.18,
+    ringRadiusFactor: 1.3 + p * 0.35,
+  };
+}
+
+/** Renders the active skill's unique glowing vector Rune sigil + title across the TV canvas. */
+export function drawRuneFlashOverlay(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  t: number,
+  abilityId: string,
+  runeName?: string,
+): void {
+  const metrics = computeRuneFlashMetrics(t);
+  if (metrics.alpha <= 0.01) return;
+  const glyph = getRuneGlyph(abilityId);
+  const drawSize = size * metrics.scale;
+  const half = drawSize / 2;
+  const unit = drawSize / 100;
+
+  ctx.save();
+  ctx.globalAlpha = metrics.alpha;
+
+  // Soft dark radial halo for strong TV legibility
+  const halo = ctx.createRadialGradient(cx, cy, drawSize * 0.1, cx, cy, drawSize * 0.9);
+  halo.addColorStop(0, 'rgba(10, 8, 22, 0.72)');
+  halo.addColorStop(0.55, glyph.glowColor.replace(/[\d.]+\)$/, '0.28)'));
+  halo.addColorStop(1, 'rgba(10, 8, 22, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, drawSize * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer arcane pulse ring
+  ctx.strokeStyle = glyph.color;
+  ctx.lineWidth = Math.max(2, unit * 2.4);
+  ctx.globalAlpha = metrics.alpha * 0.72;
+  ctx.beginPath();
+  ctx.arc(cx, cy, half * metrics.ringRadiusFactor, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Unique Rune vector sigil strokes
+  ctx.globalAlpha = metrics.alpha;
+  ctx.translate(cx - half, cy - half);
+  ctx.shadowColor = glyph.glowColor;
+  ctx.shadowBlur = Math.max(12, unit * 14);
+  ctx.strokeStyle = glyph.color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (glyph.polygon) {
+    ctx.lineWidth = Math.max(3, unit * 5.2);
+    ctx.beginPath();
+    glyph.polygon.forEach(([x, y], idx) => {
+      if (idx === 0) ctx.moveTo(x * unit, y * unit);
+      else ctx.lineTo(x * unit, y * unit);
+    });
+    ctx.closePath();
+    ctx.stroke();
+  }
+  if (glyph.circles) {
+    ctx.lineWidth = Math.max(3, unit * 5.2);
+    for (const [ox, oy, r] of glyph.circles) {
+      ctx.beginPath();
+      ctx.arc(ox * unit, oy * unit, r * unit, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.lineWidth = Math.max(4, unit * 6.4);
+  for (const [x1, y1, x2, y2] of glyph.lines) {
+    ctx.beginPath();
+    ctx.moveTo(x1 * unit, y1 * unit);
+    ctx.lineTo(x2 * unit, y2 * unit);
+    ctx.stroke();
+  }
+
+  // Crisp white inner core highlight on lines for flash pop
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#ffffff';
+  ctx.globalAlpha = metrics.alpha * 0.65;
+  ctx.lineWidth = Math.max(1.5, unit * 2);
+  for (const [x1, y1, x2, y2] of glyph.lines) {
+    ctx.beginPath();
+    ctx.moveTo(x1 * unit, y1 * unit);
+    ctx.lineTo(x2 * unit, y2 * unit);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  if (runeName) {
+    ctx.save();
+    ctx.globalAlpha = metrics.alpha;
+    const fontSize = Math.max(18, Math.floor(size * 0.14));
+    ctx.font = `900 ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    const textY = cy + half * 1.15 + fontSize;
+    ctx.fillStyle = '#090710';
+    ctx.fillText(runeName.toUpperCase(), cx + 2, textY + 2);
+    ctx.fillStyle = glyph.color;
+    ctx.shadowColor = glyph.glowColor;
+    ctx.shadowBlur = 12;
+    ctx.fillText(runeName.toUpperCase(), cx, textY);
+    ctx.restore();
+  }
 }

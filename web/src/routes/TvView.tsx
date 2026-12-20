@@ -11,6 +11,7 @@ import {
 } from '@dungeon/shared';
 import { DungeonCanvas, type ActiveActionAnim } from '../canvas/DungeonCanvas.js';
 import { TownCanvas } from '../canvas/TownCanvas.js';
+import { DungeonMinimap } from '../components/DungeonMinimap.js';
 import {
   playCombatSfx,
   playUiSfx,
@@ -833,6 +834,11 @@ export const TvView: React.FC = () => {
         </div>
 
         <aside className="tv-log">
+          <DungeonMinimap
+            graph={snapshot.dungeonGraph}
+            currentRoomId={snapshot.currentRoomId}
+            bossSteeringActive={snapshot.bossSteeringActive}
+          />
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <strong style={{ color: 'var(--gold)' }}>Combat &amp; Story Log</strong>
             <span className="small muted">

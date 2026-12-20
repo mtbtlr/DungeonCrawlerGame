@@ -100,4 +100,33 @@ describe('Classes and Races', () => {
     expect(getSignatureRankForLevel(15)).toBe(3);
     expect(getSignatureRankForLevel(20)).toBe(4);
   });
+
+  it('rebalances melee mobility, MP sustain, gap-closer Runes, and leaves White Wizard unchanged', () => {
+    expect(CLASS_DEFS.fighter.baseMove).toBe(4);
+    expect(CLASS_DEFS.fighter.baseMp).toBe(8);
+    expect(CLASS_DEFS.berserker.baseMove).toBe(5);
+    expect(CLASS_DEFS.berserker.baseMp).toBe(7);
+    expect(CLASS_DEFS.paladin.baseMove).toBe(4);
+    expect(CLASS_DEFS.rogue.baseMove).toBe(6);
+    expect(CLASS_DEFS.wizard.baseMagicBonus).toBe(5);
+
+    for (const [clsId, abilityId] of [
+      ['fighter', 'charge_strike'],
+      ['berserker', 'leap_cleave'],
+      ['paladin', 'vanguard_lunge'],
+      ['rogue', 'shadow_blink'],
+    ] as const) {
+      const ab = CLASS_DEFS[clsId].abilities.find((a) => a.id === abilityId);
+      expect(ab).toBeDefined();
+      expect(ab?.unlockLevel).toBe(1);
+      expect(ab?.dashRange).toBeGreaterThanOrEqual(3);
+    }
+
+    // White Wizard stays mechanically unchanged
+    expect(CLASS_DEFS.white_wizard.baseHp).toBe(24);
+    expect(CLASS_DEFS.white_wizard.baseMp).toBe(14);
+    expect(CLASS_DEFS.white_wizard.baseMagicBonus).toBe(5);
+    expect(CLASS_DEFS.white_wizard.baseMove).toBe(3);
+    expect(CLASS_DEFS.white_wizard.starterWeaponId).toBe('oak_wand');
+  });
 });

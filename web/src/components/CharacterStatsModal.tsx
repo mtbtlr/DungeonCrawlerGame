@@ -8,6 +8,7 @@ import {
   getUnitEffectiveMagic,
   getUnitEffectiveMagicDef,
   getUnitEffectiveMove,
+  getUnlockedAbilities,
   LEVEL_XP_THRESHOLDS,
   MAX_LEVEL,
   RACE_DEFS,
@@ -16,6 +17,7 @@ import {
   type EquipmentSlot,
 } from '@dungeon/shared';
 import { formatDice, formatEquipmentStats, formatRange } from '../utils/itemStats.js';
+import { RuneBonusChips, RuneGlyphIcon } from './RuneGlyph.js';
 
 interface CharacterStatsModalProps {
   character: CharacterDoc;
@@ -208,6 +210,25 @@ export const CharacterStatsModal: React.FC<CharacterStatsModalProps> = ({
               </div>
             );
           })}
+        </div>
+
+        {/* Unlocked Runes Summary */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <strong className="small" style={{ color: 'var(--gold)' }}>
+            Unlocked Runes
+          </strong>
+          {getUnlockedAbilities(character.classId, character.level).map((rune) => (
+            <div key={rune.id} className="item-detail-card">
+              <div className="rune-btn-header">
+                <span className="rune-btn-title">
+                  <RuneGlyphIcon abilityId={rune.id} size={22} />
+                  <strong className="small">{rune.name}</strong>
+                </span>
+                <span className="small muted">Lv {rune.unlockLevel}</span>
+              </div>
+              <RuneBonusChips ability={rune} signatureRank={character.signatureRank} />
+            </div>
+          ))}
         </div>
 
         <button className="primary" onClick={onClose}>

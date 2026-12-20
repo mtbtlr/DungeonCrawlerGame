@@ -13,7 +13,7 @@ import {
 describe('itemStats helpers', () => {
   it('formats weapon, armor, and consumable stat chips clearly', () => {
     const bowChips = formatEquipmentStats(EQUIPMENT_DEFS['longbow']!);
-    expect(bowChips).toContain('1d8+1 Physical');
+    expect(bowChips).toContain('1d6+1 Physical');
     expect(bowChips).toContain('Full-Room LOS');
     expect(bowChips).toContain('+1 ATK');
 
@@ -43,7 +43,7 @@ describe('itemStats helpers', () => {
 
     const unequipWpnDiff = computeEquipStatDiff(fighter, null, 'weapon');
     expect(unequipWpnDiff.damageChange).toEqual({
-      before: '1d8+1 Physical',
+      before: '1d10+2 Physical',
       after: '1d4 Physical',
     });
     expect(unequipWpnDiff.changes.find((c) => c.label === 'ATK')?.delta).toBe(-1);

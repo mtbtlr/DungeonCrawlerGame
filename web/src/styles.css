@@ -690,3 +690,126 @@ textarea {
   opacity: 0.45;
   transform: scale(0.94);
 }
+
+/* ---- PINNED UPPER-RIGHT TV MINIMAP ---- */
+.tv-minimap {
+  flex-shrink: 0;
+  background: #0e0b18;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+  margin-bottom: 10px;
+}
+
+.tv-minimap-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.tv-minimap-svg {
+  width: 100%;
+  height: auto;
+  max-height: 155px;
+  display: block;
+}
+
+.minimap-boss-pulse {
+  animation: minimapPulse 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes minimapPulse {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ---- RUNE GLYPHS & BONUS TOOLTIP CHIPS ---- */
+.rune-btn-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.rune-btn-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rune-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.rune-chip {
+  font-size: 0.69rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.rune-chip--cost {
+  color: #7cc7ff;
+  border-color: rgba(79, 163, 247, 0.4);
+  background: rgba(79, 163, 247, 0.12);
+}
+
+.rune-chip--damage {
+  color: #ff9c9c;
+  border-color: rgba(224, 82, 82, 0.45);
+  background: rgba(224, 82, 82, 0.14);
+}
+
+.rune-chip--magic {
+  color: #c8a2ff;
+  border-color: rgba(168, 117, 255, 0.45);
+  background: rgba(168, 117, 255, 0.14);
+}
+
+.rune-chip--heal {
+  color: #7be8b3;
+  border-color: rgba(70, 200, 138, 0.45);
+  background: rgba(70, 200, 138, 0.14);
+}
+
+.rune-chip--buff {
+  color: #ffd97d;
+  border-color: rgba(245, 196, 81, 0.45);
+  background: rgba(245, 196, 81, 0.12);
+}
+
+.rune-chip--range {
+  color: #d7d2ea;
+  border-color: rgba(215, 210, 234, 0.25);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.rune-chip--trade {
+  color: #ff8aa8;
+  border-color: rgba(255, 79, 121, 0.5);
+  background: rgba(255, 79, 121, 0.16);
+}
+
+.cq-warning-chip {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #ffd97d;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 6px;
+  padding: 3px 8px;
+}

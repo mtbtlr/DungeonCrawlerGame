@@ -238,8 +238,8 @@ describe('Campaigns & Progression End-to-End Flow', () => {
     const tier2Explore = waitForHydrate(tv, (s) => s.status === 'exploring' && s.dungeonGraph !== null, 4000);
     expect((await new Promise<{ ok: boolean }>((r) => host.emit('town:embark', { roomCode }, r))).ok).toBe(true);
     const d2Snap = await tier2Explore;
-    expect(d2Snap.dungeonGraph!.roomOrder.length).toBeGreaterThanOrEqual(8);
-    expect(d2Snap.dungeonGraph!.roomOrder.length).toBeLessThanOrEqual(10);
+    expect(d2Snap.dungeonGraph!.roomOrder.length).toBeGreaterThanOrEqual(11);
+    expect(d2Snap.dungeonGraph!.roomOrder.length).toBeLessThanOrEqual(14);
     expect(d2Snap.dungeonGraph!.biome).toBe(selectedQuest.biomeId);
 
     // 5b. Joined player couch reaction broadcasts tv:reaction and enforces 1.5s cooldown

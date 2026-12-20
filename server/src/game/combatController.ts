@@ -5,16 +5,25 @@ import {
   applyDefend,
   applyHeal,
   applyPostFightRewards,
+  chebyshevDistance,
   CLASS_DEFS,
   computeEffectiveStats,
   CONSUMABLE_DEFS,
   createCombatState,
   defaultRng,
+  DIFFICULTY_CONFIGS,
+  findDashLandingTile,
   getAbilityDef,
   getAoeTiles,
+  getBossPartyScale,
+  getEffectiveAbilityRange,
+  getPartyTier,
   getReachableTiles,
+  getStandardMonsterIdsForTier,
   hasLineOfSight,
+  isRangedThreatened,
   manhattanDistance,
+  MONSTER_DEFS,
   removeItemFromInventory,
   rollAttack,
   tileKey,
@@ -246,18 +255,21 @@ export class CombatController {
         return { ok: false, error: 'Select a living enemy target.' };
       }
       const range = hero.attackRange ?? 1;
-      if (manhattanDistance(hero, target) > range) {
+      if (chebyshevDistance(hero, target) > range) {
         return { ok: false, error: 'Target is out of weapon range.' };
       }
       if (range > 1 && !hasLineOfSight(hero, target, combat.obstacles)) {
         return { ok: false, error: 'Line of sight to target is blocked.' };
       }
 
+      const closeQuartersPenalty =
+        range > 1 && isRangedThreatened(hero, combat.units) ? 2 : 0;
       const roll = rollAttack({
         attacker: hero,
         defender: target,
         damageKind: hero.damageKind ?? 'physical',
         damageDice: hero.damageDice ?? { count: 1, sides: 6, flat: 1 },
+        closeQuartersPenalty,
         rng: this.rng,
       });
       this.logAttackAndApplyDamage(room, hero, target, roll, 'Attack');
@@ -399,9 +411,11 @@ export class CombatController {
         this.emitAction(room, {
           kind: 'buff',
           actorId: hero.id,
+          abilityId: ability.id,
+          runeName: ability.name,
           label: `+${res.mpGained} MP`,
           mpDelta: res.mpGained,
-        });
+        }, 850);
         this.deps.emitter.emitCombatState(room);
         return { ok: true };
       }
@@ -410,21 +424,35 @@ export class CombatController {
         return { ok: false, error: `Need ${ability.mpCost} MP for ${ability.name}.` };
       }
 
-      // Pre-validate targets BEFORE deducting MP
+      // Pre-validate targets (including gap-closer dash landing) BEFORE deducting MP
+      let dashLanding: TileCoord | null = null;
       if (ability.targetType === 'enemy') {
         const target = payload.targetUnitId ? combat.units[payload.targetUnitId] : undefined;
         if (!target || target.kind !== 'enemy' || target.hp <= 0) {
           return { ok: false, error: 'Select a living enemy target.' };
         }
-        if (manhattanDistance(hero, target) > ability.range) {
-          return { ok: false, error: 'Target is out of Rune range.' };
-        }
-        if (ability.range > 1 && !hasLineOfSight(hero, target, combat.obstacles)) {
-          return { ok: false, error: 'Line of sight to target is blocked.' };
+        if (ability.dashRange) {
+          dashLanding = findDashLandingTile(hero, target, ability.dashRange, combat, {
+            ignoreEnemyCollision:
+              hero.classId === 'rogue' || Boolean(ability.ignoresEnemyCollision),
+          });
+          if (!dashLanding) {
+            return {
+              ok: false,
+              error: 'Cannot dash to an open tile next to that target.',
+            };
+          }
+        } else {
+          if (chebyshevDistance(hero, target) > ability.range) {
+            return { ok: false, error: 'Target is out of Rune range.' };
+          }
+          if (ability.range > 1 && !hasLineOfSight(hero, target, combat.obstacles)) {
+            return { ok: false, error: 'Line of sight to target is blocked.' };
+          }
         }
       } else if (ability.targetType === 'tile_aoe') {
         const center = payload.targetTile ?? { x: hero.x, y: hero.y };
-        if (manhattanDistance(hero, center) > ability.range) {
+        if (chebyshevDistance(hero, center) > ability.range) {
           return { ok: false, error: 'Target tile is out of Rune range.' };
         }
         if (ability.range > 1 && !hasLineOfSight(hero, center, combat.obstacles)) {
@@ -434,14 +462,18 @@ export class CombatController {
 
       if (ability.kind === 'heal' && ability.healDice) {
         const primary = (payload.targetUnitId ? combat.units[payload.targetUnitId] : hero) ?? hero;
-        if (manhattanDistance(hero, primary) > ability.range) {
-          return { ok: false, error: 'Ally is out of Rune range.' };
+        const effectiveRange = getEffectiveAbilityRange(ability, hero);
+        if (chebyshevDistance(hero, primary) > effectiveRange) {
+          return {
+            ok: false,
+            error: `Ally is out of ${ability.name} range (${effectiveRange} tiles).`,
+          };
         }
         hero.mp -= ability.mpCost;
         const targets: CombatUnit[] = [primary];
         if (hero.classId === 'white_wizard' && ability.twinable && payload.secondaryTargetUnitId) {
           const sec = combat.units[payload.secondaryTargetUnitId];
-          if (sec && sec.id !== primary.id && manhattanDistance(hero, sec) <= ability.range) {
+          if (sec && sec.id !== primary.id && chebyshevDistance(hero, sec) <= effectiveRange) {
             targets.push(sec);
           }
         }
@@ -464,10 +496,12 @@ export class CombatController {
             kind: 'heal',
             actorId: hero.id,
             targetId: t.id,
+            abilityId: ability.id,
+            runeName: ability.name,
             label: res.revived ? `REVIVE +${res.healed}` : `+${res.healed} HP`,
             heal: res.healed,
             vfxKind: 'holy',
-          });
+          }, Math.max(850, this.actionDelayMs));
         }
       } else if (ability.kind === 'buff' && ability.buff) {
         hero.mp -= ability.mpCost;
@@ -492,7 +526,7 @@ export class CombatController {
         if (ability.tauntRadius) {
           for (const e of Object.values(combat.units)) {
             if (e.kind !== 'enemy' || e.hp <= 0) continue;
-            if (manhattanDistance(hero, e) <= ability.tauntRadius) {
+            if (chebyshevDistance(hero, e) <= ability.tauntRadius) {
               e.tauntedByUnitId = hero.id;
             }
           }
@@ -505,18 +539,33 @@ export class CombatController {
         this.emitAction(room, {
           kind: 'buff',
           actorId: hero.id,
+          abilityId: ability.id,
+          runeName: ability.name,
           label: ability.name,
           vfxKind: 'holy',
-        });
+        }, Math.max(850, this.actionDelayMs));
       } else {
         hero.mp -= ability.mpCost;
         const damageKind = ability.kind === 'magic' ? 'magic' : 'physical';
         const dice = ability.damageDice ?? hero.damageDice ?? { count: 1, sides: 6 };
+        const closeQuartersPenalty =
+          !ability.dashRange && ability.range > 1 && isRangedThreatened(hero, combat.units) ? 2 : 0;
 
         if (ability.targetType === 'adjacent_enemies') {
           const adjacent = Object.values(combat.units).filter(
-            (u) => u.kind === 'enemy' && u.hp > 0 && manhattanDistance(hero, u) <= 1,
+            (u) => u.kind === 'enemy' && u.hp > 0 && chebyshevDistance(hero, u) <= 1,
           );
+          if (adjacent.length === 0) {
+            this.emitAction(room, {
+              kind: 'ability',
+              actorId: hero.id,
+              abilityId: ability.id,
+              runeName: ability.name,
+              label: ability.name,
+              damageKind,
+              vfxKind: inferAttackVfxKind(hero, damageKind, ability.id, false),
+            }, Math.max(850, this.actionDelayMs));
+          }
           for (const foe of adjacent) {
             const roll = rollAttack({
               attacker: hero,
@@ -528,6 +577,8 @@ export class CombatController {
             });
             this.logAttackAndApplyDamage(room, hero, foe, roll, ability.name, {
               vfxKind: inferAttackVfxKind(hero, damageKind, ability.id, false),
+              abilityId: ability.id,
+              runeName: ability.name,
             });
           }
         } else if (ability.targetType === 'tile_aoe') {
@@ -547,16 +598,37 @@ export class CombatController {
               defender: foe,
               damageKind,
               damageDice: dice,
+              closeQuartersPenalty,
               rng: this.rng,
             });
             this.logAttackAndApplyDamage(room, hero, foe, roll, ability.name, {
               vfxKind: inferAttackVfxKind(hero, damageKind, ability.id, true),
               aoeTiles,
+              abilityId: ability.id,
+              runeName: ability.name,
             });
           }
         } else {
           const target = payload.targetUnitId ? combat.units[payload.targetUnitId] : undefined;
           if (target && target.hp > 0) {
+            if (dashLanding && (dashLanding.x !== hero.x || dashLanding.y !== hero.y)) {
+              const from = { x: hero.x, y: hero.y };
+              hero.x = dashLanding.x;
+              hero.y = dashLanding.y;
+              this.emitAction(
+                room,
+                {
+                  kind: 'move',
+                  actorId: hero.id,
+                  from,
+                  to: { x: hero.x, y: hero.y },
+                  label: ability.name,
+                },
+                300,
+              );
+              this.deps.emitter.emitCombatState(room);
+              await this.pause(Math.min(250, this.actionDelayMs));
+            }
             const flanked =
               ability.id === 'backstab' &&
               Object.values(combat.units).some(
@@ -564,7 +636,7 @@ export class CombatController {
                   u.kind === 'hero' &&
                   !u.isDowned &&
                   u.id !== hero.id &&
-                  manhattanDistance(u, target) <= 1,
+                  chebyshevDistance(u, target) <= 1,
               );
             const roll = rollAttack({
               attacker: hero,
@@ -572,6 +644,7 @@ export class CombatController {
               damageKind,
               damageDice: dice,
               bonusDamage: flanked ? ((char?.signatureRank ?? 0) >= 1 ? 6 : 3) : 0,
+              closeQuartersPenalty,
               rng: this.rng,
             });
             this.logAttackAndApplyDamage(
@@ -582,6 +655,8 @@ export class CombatController {
               flanked ? `${ability.name} (Flank!)` : ability.name,
               {
                 vfxKind: inferAttackVfxKind(hero, damageKind, ability.id, false),
+                abilityId: ability.id,
+                runeName: ability.name,
               },
             );
             if (roll.hit && ability.buff && target.hp > 0) {
@@ -651,6 +726,37 @@ export class CombatController {
       return;
     }
 
+    const prevUnit = combat.activeUnitId ? combat.units[combat.activeUnitId] : undefined;
+    if (prevUnit?.kind === 'hero') {
+      combat.heroesActedThisRound = (combat.heroesActedThisRound ?? 0) + 1;
+    }
+
+    const partySize =
+      combat.partySize ?? Object.values(combat.units).filter((u) => u.kind === 'hero').length;
+    const bossScale = getBossPartyScale(partySize);
+    if (
+      combat.isBossFight &&
+      bossScale.hasLegendary &&
+      !combat.bossLegendaryUsedThisRound &&
+      (combat.heroesActedThisRound ?? 0) >= 2
+    ) {
+      const livingBoss = Object.values(combat.units).find(
+        (u) => u.kind === 'enemy' && u.isBoss && u.hp > 0,
+      );
+      if (livingBoss) {
+        combat.bossLegendaryUsedThisRound = true;
+        await this.runBossSecondAction(room, livingBoss, bossScale);
+        if (this.checkWipe(room)) {
+          await this.handleWipe(room);
+          return;
+        }
+        if (this.checkVictory(room)) {
+          await this.finishVictory(room);
+          return;
+        }
+      }
+    }
+
     const orderLen = combat.initiativeOrder.length;
     if (orderLen === 0) return;
 
@@ -677,6 +783,8 @@ export class CombatController {
 
     if (wrapped) {
       combat.round += 1;
+      combat.heroesActedThisRound = 0;
+      combat.bossLegendaryUsedThisRound = false;
     }
     combat.activeTurnIndex = nextIdx;
     combat.activeUnitId = nextUnit.id;
@@ -704,6 +812,185 @@ export class CombatController {
     this.deps.emitter.emitCombatState(room);
     await this.pause(Math.min(450, this.actionDelayMs));
     await this.runEnemyTurn(room, nextUnit);
+  }
+
+  private findOpenSummonTile(
+    room: ActiveRoom,
+    near: TileCoord,
+  ): TileCoord {
+    const combat = room.combat!;
+    const blocked = new Set(combat.obstacles.map((o) => tileKey(o.x, o.y)));
+    for (const u of Object.values(combat.units)) {
+      if (u.kind === 'enemy' && u.hp <= 0) continue;
+      blocked.add(tileKey(u.x, u.y));
+    }
+    for (let radius = 1; radius <= Math.max(combat.width, combat.height); radius++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dy = -radius; dy <= radius; dy++) {
+          if (Math.abs(dx) !== radius && Math.abs(dy) !== radius) continue;
+          const cx = near.x + dx;
+          const cy = near.y + dy;
+          if (cx <= 0 || cy <= 0 || cx >= combat.width - 1 || cy >= combat.height - 1) continue;
+          if (!blocked.has(tileKey(cx, cy))) return { x: cx, y: cy };
+        }
+      }
+    }
+    return { x: Math.max(1, Math.min(combat.width - 2, near.x)), y: near.y };
+  }
+
+  /** Mid-round Boss 2nd Action for 4+ player parties: Call for Help or Legendary Action. */
+  private async runBossSecondAction(
+    room: ActiveRoom,
+    boss: CombatUnit,
+    bossScale: ReturnType<typeof getBossPartyScale>,
+  ): Promise<void> {
+    const combat = room.combat;
+    if (!combat || boss.hp <= 0) return;
+
+    const livingHeroes = Object.values(combat.units).filter(
+      (u) => u.kind === 'hero' && !u.isDowned && u.hp > 0,
+    );
+    if (livingHeroes.length === 0) return;
+
+    const livingMinions = Object.values(combat.units).filter(
+      (u) => u.kind === 'enemy' && !u.isBoss && u.hp > 0,
+    ).length;
+    const reinforcementsUsed = combat.bossReinforcementsCalled ?? 0;
+    const canSummon =
+      livingMinions < 2 &&
+      reinforcementsUsed < bossScale.maxReinforcements &&
+      (boss.hp <= boss.maxHp * 0.75 || combat.round >= 2);
+
+    if (canSummon) {
+      const heroLevels = Object.values(room.characters).map((c) => c.level);
+      const avgLevel =
+        heroLevels.length > 0
+          ? heroLevels.reduce((sum, lvl) => sum + lvl, 0) / heroLevels.length
+          : 1;
+      const bossTier = boss.monsterId ? MONSTER_DEFS[boss.monsterId]?.tier : undefined;
+      const tier = bossTier ?? getPartyTier(avgLevel);
+      const pool = getStandardMonsterIdsForTier(tier);
+      const minionId = pool[this.rng.int(0, pool.length - 1)] ?? 'skeleton_guard';
+      const def = MONSTER_DEFS[minionId] ?? MONSTER_DEFS['skeleton_guard']!;
+      const diff = DIFFICULTY_CONFIGS[room.difficulty];
+      const spawn = this.findOpenSummonTile(room, { x: boss.x, y: boss.y });
+      const idx = reinforcementsUsed + 1;
+      const unitId = `enemy:summon:${idx}:${def.id}`;
+      const scaledHp = Math.max(6, Math.round(def.hp * diff.enemyHpMultiplier));
+
+      combat.units[unitId] = {
+        id: unitId,
+        kind: 'enemy',
+        name: `${def.name} (Reinforcement)`,
+        monsterId: def.id,
+        archetype: def.archetype,
+        initiative: Math.max(1, boss.initiative - 1),
+        x: spawn.x,
+        y: spawn.y,
+        hp: scaledHp,
+        maxHp: scaledHp,
+        mp: 0,
+        maxMp: 0,
+        attackBonus: def.attackBonus + diff.enemyAttackMod,
+        magicBonus: def.magicBonus + diff.enemyAttackMod,
+        ac: Math.max(8, def.ac + diff.enemyDefenseMod),
+        magicDefense: Math.max(8, def.magicDefense + diff.enemyDefenseMod),
+        moveRange: def.moveRange,
+        defendMpRegen: 0,
+        isDefending: false,
+        isDowned: false,
+        luckyUsedThisCombat: false,
+        relentlessUsedInDungeon: false,
+        buffs: [],
+        xpReward: Math.round(def.xpReward * diff.xpMultiplier),
+        goldReward: Math.round(def.goldReward * diff.goldMultiplier),
+        damageDice: def.damageDice,
+        damageKind: def.damageKind,
+        attackRange: def.attackRange,
+        aoeRadius: def.aoeRadius,
+      };
+      combat.initiativeOrder.push(unitId);
+      combat.bossReinforcementsCalled = idx;
+
+      this.deps.emitter.appendLog(room, {
+        kind: 'combat',
+        speaker: boss.name,
+        text: `${boss.name} bellows a Call for Help! ${def.name} rushes into the sanctum!`,
+      });
+      this.emitAction(
+        room,
+        {
+          kind: 'ability',
+          actorId: boss.id,
+          targetId: unitId,
+          label: 'CALL FOR HELP!',
+          vfxKind: 'aoe',
+          aoeTiles: [spawn],
+        },
+        Math.max(550, this.actionDelayMs),
+      );
+      this.deps.emitter.emitCombatState(room);
+      await this.pause(Math.min(600, this.actionDelayMs));
+      return;
+    }
+
+    // Otherwise execute a mid-round single-target Legendary Action!
+    let targetHero = boss.tauntedByUnitId
+      ? livingHeroes.find((h) => h.id === boss.tauntedByUnitId)
+      : undefined;
+    if (!targetHero) {
+      targetHero = livingHeroes.reduce((best, curr) =>
+        chebyshevDistance(boss, curr) < chebyshevDistance(boss, best) ? curr : best,
+      );
+    }
+
+    const attackRange = boss.attackRange ?? 1;
+    if (chebyshevDistance(boss, targetHero) > attackRange) {
+      const reachable = getReachableTiles(boss, combat, { moveRangeOverride: 2 });
+      if (reachable.length > 0) {
+        const bestMove = reachable.reduce((best, curr) =>
+          manhattanDistance(curr, targetHero!) < manhattanDistance(best, targetHero!) ? curr : best,
+        );
+        if (bestMove.x !== boss.x || bestMove.y !== boss.y) {
+          const from = { x: boss.x, y: boss.y };
+          boss.x = bestMove.x;
+          boss.y = bestMove.y;
+          this.emitAction(
+            room,
+            {
+              kind: 'move',
+              actorId: boss.id,
+              from,
+              to: { x: boss.x, y: boss.y },
+              label: 'Legendary Step',
+            },
+            Math.max(300, Math.min(450, this.actionDelayMs)),
+          );
+        }
+      }
+    }
+
+    if (chebyshevDistance(boss, targetHero) <= attackRange) {
+      const cqPenalty = attackRange > 1 && isRangedThreatened(boss, combat.units) ? 2 : 0;
+      const roll = rollAttack({
+        attacker: boss,
+        defender: targetHero,
+        damageKind: boss.damageKind ?? 'physical',
+        damageDice: boss.damageDice ?? { count: 1, sides: 6 },
+        damageMultiplier: bossScale.dmgMult * 0.85,
+        closeQuartersPenalty: cqPenalty,
+        rng: this.rng,
+      });
+      this.logAttackAndApplyDamage(room, boss, targetHero, roll, 'Legendary Action');
+    } else {
+      this.deps.emitter.appendLog(room, {
+        kind: 'combat',
+        speaker: boss.name,
+        text: `${boss.name} surges forward with a Legendary Action!`,
+      });
+    }
+    this.deps.emitter.emitCombatState(room);
+    await this.pause(Math.min(600, this.actionDelayMs));
   }
 
   private async runEnemyTurn(room: ActiveRoom, enemy: CombatUnit): Promise<void> {
@@ -735,7 +1022,7 @@ export class CombatController {
     const attackRange = enemy.attackRange ?? 1;
 
     // Move actively toward target hero's LIVE position (no cheesing empty tiles!)
-    if (manhattanDistance(enemy, targetHero) > attackRange) {
+    if (chebyshevDistance(enemy, targetHero) > attackRange) {
       const reachable = getReachableTiles(enemy, combat);
       if (reachable.length > 0) {
         const bestMove = reachable.reduce((best, curr) =>
@@ -756,23 +1043,36 @@ export class CombatController {
       }
     }
 
-    // Attack if now in range!
-    if (manhattanDistance(enemy, targetHero) <= attackRange) {
-      const targets =
-        enemy.aoeRadius && enemy.aoeRadius > 0
-          ? aliveHeroes.filter(
-              (h) =>
-                Math.abs(h.x - targetHero!.x) <= enemy.aoeRadius! &&
-                Math.abs(h.y - targetHero!.y) <= enemy.aoeRadius!,
-            )
-          : [targetHero];
+    // Attack if now in 8-way Chebyshev range!
+    if (chebyshevDistance(enemy, targetHero) <= attackRange) {
+      const partySize =
+        combat.partySize ?? Object.values(combat.units).filter((u) => u.kind === 'hero').length;
+      const bossScale = enemy.isBoss ? getBossPartyScale(partySize) : null;
+      const allowAoe =
+        Boolean(enemy.aoeRadius && enemy.aoeRadius > 0) &&
+        (!bossScale ||
+          bossScale.aoeMode === 'always' ||
+          (bossScale.aoeMode === 'periodic_3' && combat.round % 3 === 0));
 
+      const targets = allowAoe
+        ? aliveHeroes.filter(
+            (h) =>
+              Math.abs(h.x - targetHero!.x) <= enemy.aoeRadius! &&
+              Math.abs(h.y - targetHero!.y) <= enemy.aoeRadius!,
+          )
+        : [targetHero];
+
+      const enemyCqPenalty =
+        attackRange > 1 && isRangedThreatened(enemy, combat.units) ? 2 : 0;
+      const damageMultiplier = bossScale ? bossScale.dmgMult : 1;
       for (const hero of targets) {
         const roll = rollAttack({
           attacker: enemy,
           defender: hero,
           damageKind: enemy.damageKind ?? 'physical',
           damageDice: enemy.damageDice ?? { count: 1, sides: 6 },
+          damageMultiplier,
+          closeQuartersPenalty: enemyCqPenalty,
           rng: this.rng,
         });
         this.logAttackAndApplyDamage(room, enemy, hero, roll, enemy.name);
@@ -803,33 +1103,51 @@ export class CombatController {
     defender: CombatUnit,
     roll: ReturnType<typeof rollAttack>,
     label: string,
-    vfxOpts?: { vfxKind?: CombatVfxKind; aoeTiles?: TileCoord[] },
+    vfxOpts?: {
+      vfxKind?: CombatVfxKind;
+      aoeTiles?: TileCoord[];
+      abilityId?: string;
+      runeName?: string;
+    },
   ): void {
     const vfxKind =
       vfxOpts?.vfxKind ?? inferAttackVfxKind(attacker, roll.damageKind);
     const luckyNote = roll.rerolledFromNat1 ? ' [Lucky reroll!]' : '';
+    const cqNote = roll.closeQuartersPenalty ? ` [Close-Quarters -${roll.closeQuartersPenalty}]` : '';
+    const durationMs = vfxOpts?.abilityId ? Math.max(850, this.actionDelayMs) : undefined;
     if (!roll.hit) {
       this.deps.emitter.appendLog(room, {
         kind: 'combat',
         speaker: attacker.name,
-        text: `${label} vs ${defender.name}: d20(${roll.rawD20})+${roll.modifier}=${roll.total} vs ${roll.defenseStat} ${roll.targetDefense}${luckyNote} — ${roll.isFumble ? 'FUMBLE!' : 'MISS.'}`,
+        text: `${label} vs ${defender.name}: d20(${roll.rawD20})${luckyNote}${cqNote} — FUMBLE! (Nat 1, MISS)`,
       });
-      this.emitAction(room, {
-        kind: attacker.kind === 'enemy' ? 'enemy_attack' : 'attack',
-        actorId: attacker.id,
-        targetId: defender.id,
-        label: roll.isFumble ? 'FUMBLE!' : 'MISS',
-        hit: false,
-        isFumble: roll.isFumble,
-        damageKind: roll.damageKind,
-        vfxKind,
-        aoeTiles: vfxOpts?.aoeTiles,
-      });
+      this.emitAction(
+        room,
+        {
+          kind: attacker.kind === 'enemy' ? 'enemy_attack' : 'attack',
+          actorId: attacker.id,
+          targetId: defender.id,
+          abilityId: vfxOpts?.abilityId,
+          runeName: vfxOpts?.runeName,
+          label: 'FUMBLE!',
+          hit: false,
+          isFumble: true,
+          damageKind: roll.damageKind,
+          vfxKind,
+          aoeTiles: vfxOpts?.aoeTiles,
+        },
+        durationMs,
+      );
       return;
     }
 
     const dmgOutcome = applyDamageWithRelentless(defender, roll.damage);
-    const critNote = roll.isCrit ? ' CRITICAL HIT!' : '';
+    const critNote = roll.isCrit ? ' CRITICAL HIT! (Armor Pierced!)' : '';
+    const glanceNote = roll.isGlancing ? ' [Glancing]' : '';
+    const absorbedNote =
+      roll.armorMitigated && roll.armorMitigated > 0
+        ? ` (${roll.armorMitigated} absorbed by ${roll.defenseStat})`
+        : '';
     const statusNote = dmgOutcome.triggeredRelentless
       ? ` ${defender.name} hangs on at 1 HP (Relentless)!`
       : dmgOutcome.becameDowned
@@ -840,21 +1158,31 @@ export class CombatController {
     this.deps.emitter.appendLog(room, {
       kind: 'combat',
       speaker: attacker.name,
-      text: `${label} vs ${defender.name}: d20(${roll.rawD20})+${roll.modifier}=${roll.total} vs ${roll.defenseStat} ${roll.targetDefense}${luckyNote}${critNote} — ${roll.damage} dmg!${statusNote}`,
+      text: `${label} vs ${defender.name}: d20(${roll.rawD20})${luckyNote}${cqNote}${glanceNote}${critNote} — ${roll.damage} dmg${absorbedNote}!${statusNote}`,
     });
-    this.emitAction(room, {
-      kind: attacker.kind === 'enemy' ? 'enemy_attack' : 'attack',
-      actorId: attacker.id,
-      targetId: defender.id,
-      label: roll.isCrit ? `CRIT -${roll.damage}!` : `-${roll.damage}`,
-      hit: true,
-      isCrit: roll.isCrit,
-      damage: roll.damage,
-      damageKind: roll.damageKind,
-      vfxKind,
-      aoeTiles: vfxOpts?.aoeTiles,
-      targetDefeated: dmgOutcome.died,
-    });
+    this.emitAction(
+      room,
+      {
+        kind: attacker.kind === 'enemy' ? 'enemy_attack' : 'attack',
+        actorId: attacker.id,
+        targetId: defender.id,
+        abilityId: vfxOpts?.abilityId,
+        runeName: vfxOpts?.runeName,
+        label: roll.isCrit
+          ? `CRIT -${roll.damage}!`
+          : roll.isGlancing
+            ? `GLANCE -${roll.damage}`
+            : `-${roll.damage}`,
+        hit: true,
+        isCrit: roll.isCrit,
+        damage: roll.damage,
+        damageKind: roll.damageKind,
+        vfxKind,
+        aoeTiles: vfxOpts?.aoeTiles,
+        targetDefeated: dmgOutcome.died,
+      },
+      durationMs,
+    );
   }
 
   private async handleWipe(room: ActiveRoom): Promise<void> {

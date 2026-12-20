@@ -42,6 +42,8 @@ const DungeonBlueprintSchema = z.object({
       name: z.string().min(1).max(80),
       transitionStory: z.string().min(1).max(400).optional(),
       description: z.string().min(1).max(400),
+      storyBeat: z.string().min(1).max(500).optional(),
+      trapDescription: z.string().min(1).max(320).optional(),
       propDescriptions: z.record(z.string()).optional(),
       propUpdates: z
         .array(
@@ -71,6 +73,8 @@ const BLUEPRINT_JSON_SCHEMA = {
           name: { type: 'string' },
           transitionStory: { type: 'string' },
           description: { type: 'string' },
+          storyBeat: { type: 'string' },
+          trapDescription: { type: 'string' },
           propUpdates: {
             type: 'array',
             items: {
@@ -92,7 +96,11 @@ const BLUEPRINT_JSON_SCHEMA = {
 
 export interface GeminiProviderOptions {
   apiKey?: string;
+  model?: string;
   timeoutMs?: number;
+  ttsTimeoutMs?: number;
+  ttsRateLimitCooldownMs?: number;
+  maxTtsCacheEntries?: number;
   client?: InteractionsClientLike;
   betaClient?: InteractionsClientLike;
 }
@@ -242,17 +250,39 @@ function extractJsonText(raw: string): string {
 
 /**
  * Google Gemini API adapter using the current Interactions API:
- * - DM Structured JSON: `gemini-4-hydrogen`
+ * - DM Structured JSON: `gemini-3.5-flash-lite` (default) with fallback to `gemini-4-hydrogen` / `gemini-3.1-flash-lite`
  * - Speech-to-Text: `gemini-transcribe-1` (`v1beta`)
- * - Text-to-Speech: `gemini-3.8-flash-lite-tts`
+ * - Text-to-Speech: `gemini-3.8-flash-lite-tts` (`v1beta`)
  */
 export class GeminiAiDmProvider implements AiDmProvider {
   private readonly client: InteractionsClientLike;
   private readonly betaClient: InteractionsClientLike;
   private readonly timeoutMs: number;
+  private readonly ttsTimeoutMs: number;
+  private readonly ttsRateLimitCooldownMs: number;
+  private readonly maxTtsCacheEntries: number;
+  private readonly ttsCache = new Map<string, TtsAudioResult>();
+  private ttsRateLimitedUntilMs = 0;
+  private readonly textModels: string[];
 
   constructor(options: GeminiProviderOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 15000;
+    this.ttsTimeoutMs = options.ttsTimeoutMs ?? Math.min(this.timeoutMs, 5000);
+    this.ttsRateLimitCooldownMs = options.ttsRateLimitCooldownMs ?? 60_000;
+    this.maxTtsCacheEntries = options.maxTtsCacheEntries ?? 40;
+    const primaryModel = (
+      options.model ??
+      process.env.GEMINI_MODEL ??
+      'gemini-3.5-flash-lite'
+    ).trim();
+    this.textModels = Array.from(
+      new Set([
+        primaryModel || 'gemini-3.5-flash-lite',
+        'gemini-3.5-flash-lite',
+        'gemini-4-hydrogen',
+        'gemini-3.1-flash-lite',
+      ]),
+    );
     const apiKey = options.apiKey ?? process.env.GEMINI_API_KEY;
     this.client =
       options.client ??
@@ -266,6 +296,28 @@ export class GeminiAiDmProvider implements AiDmProvider {
       }) as unknown as InteractionsClientLike);
   }
 
+  private async createTextWithFallback(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ) {
+    let lastError: unknown;
+    for (const model of this.textModels) {
+      try {
+        return await withTimeout(
+          this.client.interactions.create({ ...params, model }),
+          timeoutMs,
+        );
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[gemini] model ${model} failed (${msg.slice(0, 120)}), trying fallback...`);
+      }
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(String(lastError ?? 'All Gemini text models failed'));
+  }
+
   async generateOriginStory(input: OriginStoryInput): Promise<string> {
     const questLine = input.questObjective
       ? `Quest Objective: ${input.questObjective}.`
@@ -275,13 +327,12 @@ export class GeminiAiDmProvider implements AiDmProvider {
       .map((c) => `${c.name} (${c.raceId} ${c.classId})`)
       .join(', ')}.`;
     try {
-      const response = await withTimeout(
-        this.client.interactions.create({
-          model: 'gemini-4-hydrogen',
+      const response = await this.createTextWithFallback(
+        {
           system_instruction:
             'You are a vivid dark-fantasy Dungeon Master for Rune Masters. Return 3-5 dramatic sentences suitable for reading aloud on a TV.',
           input: prompt,
-        }),
+        },
         this.timeoutMs,
       );
       const text = response.output_text?.trim();
@@ -306,13 +357,12 @@ export class GeminiAiDmProvider implements AiDmProvider {
       ),
     });
     try {
-      const response = await withTimeout(
-        this.client.interactions.create({
-          model: 'gemini-4-hydrogen',
+      const response = await this.createTextWithFallback(
+        {
           system_instruction:
             'You are the Dungeon Master of Rune Masters. Return 3-4 punchy sentences starting with "Previously on Rune Masters..." suitable for reading aloud on a TV.',
           input: prompt,
-        }),
+        },
         this.timeoutMs,
       );
       const text = response.output_text?.trim();
@@ -327,7 +377,7 @@ export class GeminiAiDmProvider implements AiDmProvider {
     input: DungeonBlueprintInput,
   ): Promise<DungeonBlueprintResult | null> {
     const prompt = JSON.stringify({
-      task: 'Invent a compelling dark-fantasy Rune Masters dungeon: title, why the dungeon exists & what evil befell it (dungeonLore, 3-4 sentences), why the party was sent here (questObjective: rescue a captive, break a curse, defeat an ancient foe, or recover a relic), overall storyline, and for EACH room a vivid name, a 2-sentence transitionStory narrating the journey through the doorway advancing the quest, and an atmospheric 2-sentence room description.',
+      task: 'Invent a compelling dark-fantasy Rune Masters dungeon on a 2D branching maze: title, why the dungeon exists & what evil befell it (dungeonLore, 3-4 sentences), why the party was sent here (questObjective), overall storyline, and for EACH room a vivid name, a 2-sentence transitionStory, and an atmospheric 2-sentence description. For roomType "story" include storyBeat (a 2-3 sentence clue tied to the dungeon mystery/boss). For roomType "trap" include trapDescription (vivid hint of the hazard).',
       partyName: input.partyName,
       difficulty: input.difficulty,
       durationMinutes: input.durationMinutes,
@@ -335,9 +385,8 @@ export class GeminiAiDmProvider implements AiDmProvider {
       rooms: input.rooms,
     });
     try {
-      const response = await withTimeout(
-        this.client.interactions.create({
-          model: 'gemini-4-hydrogen',
+      const response = await this.createTextWithFallback(
+        {
           system_instruction:
             'You are a master dark-fantasy dungeon architect for Rune Masters. Return strictly valid JSON matching the schema.',
           input: prompt,
@@ -346,8 +395,8 @@ export class GeminiAiDmProvider implements AiDmProvider {
             mime_type: 'application/json',
             schema: BLUEPRINT_JSON_SCHEMA,
           },
-        }),
-        Math.max(this.timeoutMs, 15000),
+        },
+        Math.max(this.timeoutMs, 25000),
       );
       const raw = response.output_text;
       if (!raw) return null;
@@ -371,6 +420,8 @@ export class GeminiAiDmProvider implements AiDmProvider {
             name: r.name,
             transitionStory: r.transitionStory,
             description: r.description,
+            ...(r.storyBeat ? { storyBeat: r.storyBeat } : {}),
+            ...(r.trapDescription ? { trapDescription: r.trapDescription } : {}),
             ...(Object.keys(propDescriptions).length > 0 ? { propDescriptions } : {}),
           };
         }),
@@ -485,9 +536,8 @@ export class GeminiAiDmProvider implements AiDmProvider {
 
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const response = await withTimeout(
-          this.client.interactions.create({
-            model: 'gemini-4-hydrogen',
+        const response = await this.createTextWithFallback(
+          {
             system_instruction:
               attempt === 0
                 ? DM_SYSTEM_INSTRUCTION
@@ -498,7 +548,7 @@ export class GeminiAiDmProvider implements AiDmProvider {
               mime_type: 'application/json',
               schema: DM_JSON_SCHEMA,
             },
-          }),
+          },
           this.timeoutMs,
         );
 
@@ -571,17 +621,42 @@ export class GeminiAiDmProvider implements AiDmProvider {
   }
 
   async synthesizeSpeech(text: string): Promise<TtsAudioResult> {
-    const response = await withTimeout(
-      this.client.interactions.create({
-        model: 'gemini-3.8-flash-lite-tts',
-        input: text,
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [{ voice: 'achernar', language: 'en-US' }],
-        },
-      }),
-      this.timeoutMs,
-    );
+    const cacheKey = text.trim();
+    const cached = this.ttsCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU recency
+      this.ttsCache.delete(cacheKey);
+      this.ttsCache.set(cacheKey, cached);
+      return cached;
+    }
+
+    if (Date.now() < this.ttsRateLimitedUntilMs) {
+      throw new Error('Gemini TTS rate-limit cooldown active');
+    }
+
+    let response;
+    try {
+      response = await withTimeout(
+        this.betaClient.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: text,
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [{ voice: 'achernar', language: 'en-US' }],
+          },
+        }),
+        this.ttsTimeoutMs,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/429|rate limit|resource_exhausted|quota/i.test(msg)) {
+        this.ttsRateLimitedUntilMs = Date.now() + this.ttsRateLimitCooldownMs;
+        console.warn(
+          `[gemini] TTS hit rate limit; cooling down for ${Math.round(this.ttsRateLimitCooldownMs / 1000)}s.`,
+        );
+      }
+      throw err;
+    }
 
     let data = response.output_audio?.data;
     let mimeType = response.output_audio?.mime_type ?? 'audio/wav';
@@ -599,6 +674,13 @@ export class GeminiAiDmProvider implements AiDmProvider {
     if (!data) {
       throw new Error('TTS response missing audio payload');
     }
-    return { audioBase64: data, mimeType };
+
+    const result: TtsAudioResult = { audioBase64: data, mimeType };
+    this.ttsCache.set(cacheKey, result);
+    if (this.ttsCache.size > this.maxTtsCacheEntries) {
+      const oldestKey = this.ttsCache.keys().next().value;
+      if (oldestKey !== undefined) this.ttsCache.delete(oldestKey);
+    }
+    return result;
   }
 }

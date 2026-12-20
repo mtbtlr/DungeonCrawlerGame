@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
+  chebyshevDistance,
   CLASS_DEFS,
   CONSUMABLE_DEFS,
+  getEffectiveAbilityRange,
   getReachableTiles,
   getUnlockedAbilities,
+  getValidDashTargets,
   getValidEnemyTargets,
-  manhattanDistance,
+  isRangedThreatened,
   type BiomeId,
   type CharacterDoc,
   type CombatState,
@@ -14,6 +17,7 @@ import {
   type TileCoord,
 } from '@dungeon/shared';
 import { DungeonCanvas } from '../canvas/DungeonCanvas.js';
+import { RuneBonusChips, RuneGlyphIcon } from './RuneGlyph.js';
 
 interface CombatControllerProps {
   character: CharacterDoc;
@@ -95,9 +99,26 @@ export const CombatController: React.FC<CombatControllerProps> = ({
         activeAbility &&
         (activeAbility.targetType === 'enemy' || activeAbility.targetType === 'tile_aoe')));
 
+  const isDashAbility = Boolean(
+    selectedAction === 'ability' && activeAbility && activeAbility.dashRange,
+  );
   const validEnemies = showEnemyTargets
-    ? getValidEnemyTargets(hero, { x: hero.x, y: hero.y }, targetRange, combat)
+    ? isDashAbility && activeAbility?.dashRange
+      ? getValidDashTargets(hero, activeAbility.dashRange, combat, {
+          ignoreEnemyCollision:
+            character.classId === 'rogue' || Boolean(activeAbility.ignoresEnemyCollision),
+        })
+      : getValidEnemyTargets(hero, { x: hero.x, y: hero.y }, targetRange, combat)
     : [];
+  const showCloseQuartersWarning =
+    isMyTurn &&
+    isRangedThreatened(hero, combat.units) &&
+    ((selectedAction === 'attack' && (hero.attackRange ?? 1) > 1) ||
+      (selectedAction === 'ability' &&
+        activeAbility &&
+        !activeAbility.dashRange &&
+        activeAbility.range > 1 &&
+        (activeAbility.targetType === 'enemy' || activeAbility.targetType === 'tile_aoe')));
 
   const allAllies = Object.values(combat.units).filter((u) => u.kind === 'hero');
 
@@ -281,18 +302,23 @@ export const CombatController: React.FC<CombatControllerProps> = ({
           {/* Attack Target Picker */}
           {selectedAction === 'attack' && (
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {showCloseQuartersWarning && (
+                <span className="cq-warning-chip">
+                  Close quarters: -2 Attack (enemy adjacent)
+                </span>
+              )}
               {validEnemies.length === 0 ? (
                 <div className="small muted">
                   {targetRange >= 30
                     ? 'No enemies in line of sight (pillars block shots). Reposition on a blue tile first!'
-                    : `No enemies in weapon range (${hero.attackRange ?? 1} tiles). Move closer on a blue tile first!`}
+                    : `No enemies in weapon range (${hero.attackRange ?? 1} tiles, 8-way). Move closer on a blue tile first!`}
                 </div>
               ) : (
                 <>
                   <span className="small muted">
                     {targetRange >= 30
                       ? 'All enemies in line of sight across the room:'
-                      : 'Tap an enemy to Attack:'}
+                      : 'Tap an enemy to Attack (8-way diagonal allowed):'}
                   </span>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     {validEnemies.map((e) => (
@@ -301,7 +327,7 @@ export const CombatController: React.FC<CombatControllerProps> = ({
                         className="danger"
                         onClick={() => onAct({ actionKind: 'attack', targetUnitId: e.id })}
                       >
-                        Attack {e.name} ({e.hp} HP • {manhattanDistance(hero, e)} tiles)
+                        Attack {e.name} ({e.hp} HP • {chebyshevDistance(hero, e)} tiles)
                       </button>
                     ))}
                   </div>
@@ -343,15 +369,19 @@ export const CombatController: React.FC<CombatControllerProps> = ({
                       }
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <strong>{ab.name}</strong>
+                    <div className="rune-btn-header">
+                      <span className="rune-btn-title">
+                        <RuneGlyphIcon abilityId={ab.id} size={24} />
+                        <strong>{ab.name}</strong>
+                      </span>
                       <span className="small muted">
                         {ab.hpCost
                           ? `${ab.hpCost} HP -> +${ab.grantsMp} MP (Free!)`
                           : `${ab.mpCost} MP`}
                       </span>
                     </div>
-                    <div className="small muted">{ab.description}</div>
+                    <RuneBonusChips ability={ab} signatureRank={character.signatureRank} />
+                    <div className="small muted" style={{ marginTop: 4 }}>{ab.description}</div>
                   </button>
                 );
               })}
@@ -360,17 +390,26 @@ export const CombatController: React.FC<CombatControllerProps> = ({
                 (activeAbility.targetType === 'enemy' ||
                   activeAbility.targetType === 'tile_aoe') && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                    {showCloseQuartersWarning && (
+                      <span className="cq-warning-chip">
+                        Close quarters: -2 to ranged cast (enemy adjacent)
+                      </span>
+                    )}
                     {validEnemies.length === 0 ? (
                       <span className="small muted">
-                        {targetRange >= 30
-                          ? 'No enemies in line of sight (pillars block shots). Reposition on a blue tile first!'
-                          : `No enemies in Rune range (${activeAbility.range} tiles). Move closer first!`}
+                        {isDashAbility
+                          ? `No reachable enemies within Dash ${activeAbility.dashRange} + Strike!`
+                          : targetRange >= 30
+                            ? 'No enemies in line of sight (pillars block shots). Reposition on a blue tile first!'
+                            : `No enemies in Rune range (${activeAbility.range} tiles, 8-way). Move closer first!`}
                       </span>
                     ) : (
                       <>
-                        {targetRange >= 30 && (
+                        {(targetRange >= 30 || isDashAbility) && (
                           <span className="small muted">
-                            All enemies in line of sight across the room:
+                            {isDashAbility
+                              ? `Dash ${activeAbility.dashRange} + Strike! Pick a target:`
+                              : 'All enemies in line of sight across the room:'}
                           </span>
                         )}
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -387,7 +426,7 @@ export const CombatController: React.FC<CombatControllerProps> = ({
                                 })
                               }
                             >
-                              Cast on {e.name} ({e.hp} HP • {manhattanDistance(hero, e)} tiles)
+                              {isDashAbility ? 'Dash & Strike' : 'Cast on'} {e.name} ({e.hp} HP • {chebyshevDistance(hero, e)} tiles)
                             </button>
                           ))}
                         </div>
@@ -396,51 +435,59 @@ export const CombatController: React.FC<CombatControllerProps> = ({
                   </div>
                 )}
 
-              {activeAbility && activeAbility.targetType === 'ally_or_self' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-                  <span className="small muted">
-                    {activeAbility.twinable && character.classId === 'white_wizard'
-                      ? 'Pick 1st ally (and optional 2nd Twin ally):'
-                      : 'Pick ally to heal/revive:'}
-                  </span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {allAllies.map((ally) => (
-                      <button
-                        key={ally.id}
-                        className={primaryAllyId === ally.id ? 'gold' : ''}
-                        onClick={() => {
-                          if (activeAbility.twinable && character.classId === 'white_wizard') {
-                            if (!primaryAllyId) {
-                              setPrimaryAllyId(ally.id);
-                            } else if (primaryAllyId === ally.id) {
-                              onAct({
-                                actionKind: 'ability',
-                                abilityId: activeAbility.id,
-                                targetUnitId: ally.id,
-                              });
-                            } else {
-                              onAct({
-                                actionKind: 'ability',
-                                abilityId: activeAbility.id,
-                                targetUnitId: primaryAllyId,
-                                secondaryTargetUnitId: ally.id,
-                              });
-                            }
-                          } else {
-                            onAct({
-                              actionKind: 'ability',
-                              abilityId: activeAbility.id,
-                              targetUnitId: ally.id,
-                            });
-                          }
-                        }}
-                      >
-                        {ally.name} {ally.isDowned ? '(DOWN)' : `(${ally.hp})`}
-                      </button>
-                    ))}
+              {activeAbility && activeAbility.targetType === 'ally_or_self' && (() => {
+                const healRange = getEffectiveAbilityRange(activeAbility, hero);
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                    <span className="small muted">
+                      {activeAbility.twinable && character.classId === 'white_wizard'
+                        ? `Pick 1st ally (and optional 2nd Twin ally) within ${healRange} tiles:`
+                        : `Pick ally to heal/revive within ${healRange} tiles (8-way):`}
+                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {allAllies.map((ally) => {
+                        const dist = chebyshevDistance(hero, ally);
+                        const outOfRange = dist > healRange;
+                        return (
+                          <button
+                            key={ally.id}
+                            disabled={outOfRange}
+                            className={primaryAllyId === ally.id ? 'gold' : ''}
+                            onClick={() => {
+                              if (activeAbility.twinable && character.classId === 'white_wizard') {
+                                if (!primaryAllyId) {
+                                  setPrimaryAllyId(ally.id);
+                                } else if (primaryAllyId === ally.id) {
+                                  onAct({
+                                    actionKind: 'ability',
+                                    abilityId: activeAbility.id,
+                                    targetUnitId: ally.id,
+                                  });
+                                } else {
+                                  onAct({
+                                    actionKind: 'ability',
+                                    abilityId: activeAbility.id,
+                                    targetUnitId: primaryAllyId,
+                                    secondaryTargetUnitId: ally.id,
+                                  });
+                                }
+                              } else {
+                                onAct({
+                                  actionKind: 'ability',
+                                  abilityId: activeAbility.id,
+                                  targetUnitId: ally.id,
+                                });
+                              }
+                            }}
+                          >
+                            {ally.name} {ally.isDowned ? '(DOWN)' : `(${ally.hp})`} • {dist}t
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

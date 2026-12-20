@@ -545,6 +545,7 @@ export const PlayView: React.FC = () => {
           character={myChar}
           partyCharacters={Object.values(snapshot.characters)}
           room={currentRoom}
+          dungeonGraph={snapshot.dungeonGraph}
           biome={snapshot.dungeonGraph?.biome}
           heroPositions={snapshot.heroPositions}
           voiceState={snapshot.explorationVoice}
@@ -563,6 +564,24 @@ export const PlayView: React.FC = () => {
             socketRef.current?.emit(
               'explore:interact_prop',
               { roomCode: snapshot.roomCode, propId },
+              (res) => {
+                if (!res.ok && res.error) showToast(res.error);
+              },
+            );
+          }}
+          onDisarmTrap={() => {
+            socketRef.current?.emit(
+              'explore:disarm_trap',
+              { roomCode: snapshot.roomCode },
+              (res) => {
+                if (!res.ok && res.error) showToast(res.error);
+              },
+            );
+          }}
+          onExamineLore={() => {
+            socketRef.current?.emit(
+              'explore:examine_lore',
+              { roomCode: snapshot.roomCode },
               (res) => {
                 if (!res.ok && res.error) showToast(res.error);
               },

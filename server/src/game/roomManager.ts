@@ -278,6 +278,13 @@ export class RoomManager {
           return {
             id: r.id,
             roomType: r.roomType,
+            gridX: r.gridX,
+            gridY: r.gridY,
+            neighbors: r.doors.map((d) => ({
+              direction: d.direction ?? 'east',
+              targetRoomId: d.targetRoomId,
+            })),
+            ...(r.trap ? { trapName: r.trap.name } : {}),
             monsterIds: r.monsterIds,
             props: r.props.map((p) => ({ id: p.id, kind: p.kind, label: p.label })),
           };
@@ -294,6 +301,8 @@ export class RoomManager {
           target.name = br.name;
           target.transitionStory = br.transitionStory;
           target.description = br.description;
+          if (br.storyBeat) target.storyBeat = br.storyBeat;
+          if (br.trapDescription && target.trap) target.trap.description = br.trapDescription;
           if (br.propDescriptions) {
             for (const prop of target.props) {
               const pDesc = br.propDescriptions[prop.id];
@@ -1081,10 +1090,17 @@ export class RoomManager {
 
       if (data.action === 'retry' && room.dungeonGraph) {
         for (const r of Object.values(room.dungeonGraph.rooms)) {
-          r.cleared = false;
+          r.cleared = r.monsterIds.length === 0;
           r.inspected = false;
           r.looted = false;
           r.visited = r.id === room.dungeonGraph.startRoomId;
+          if (r.trap) {
+            r.trap.disarmed = false;
+            r.trap.triggered = false;
+          }
+          if (r.roomType === 'story') {
+            r.storyDiscovered = false;
+          }
           for (const prop of r.props) prop.interacted = false;
         }
         room.currentRoomId = room.dungeonGraph.startRoomId;
@@ -1249,6 +1265,18 @@ export class RoomManager {
           speaker: caster.name,
           text: `Channels ${ability.name}: -${hpCost} HP, +${caster.currentMp - before} MP.`,
         });
+        this.emitter.emitActionEvent(room, {
+          id: randomUUID(),
+          kind: 'buff',
+          actorId: `hero:${caster.id}`,
+          targetId: `hero:${caster.id}`,
+          abilityId: ability.id,
+          runeName: ability.name,
+          label: `+${caster.currentMp - before} MP`,
+          mpDelta: caster.currentMp - before,
+          vfxKind: 'holy',
+          durationMs: 850,
+        });
         await this.persistRoom(room);
         this.emitter.broadcastHydrate(room);
         return cb({ ok: true });
@@ -1271,6 +1299,7 @@ export class RoomManager {
       }
 
       const sigBonus = caster.classId === 'white_wizard' && caster.signatureRank >= 1 ? 4 : 0;
+      let totalHealed = 0;
       for (const target of targets) {
         const amount =
           this.rng.rollDice(
@@ -1280,12 +1309,26 @@ export class RoomManager {
           ).total + sigBonus;
         const before = target.currentHp;
         target.currentHp = Math.min(target.maxHp, Math.max(0, target.currentHp) + amount);
+        const healed = target.currentHp - before;
+        totalHealed += healed;
         this.emitter.appendLog(room, {
           kind: 'system',
           speaker: caster.name,
-          text: `Channels ${ability.name} on ${target.name} (+${target.currentHp - before} HP).`,
+          text: `Channels ${ability.name} on ${target.name} (+${healed} HP).`,
         });
       }
+      this.emitter.emitActionEvent(room, {
+        id: randomUUID(),
+        kind: 'heal',
+        actorId: `hero:${caster.id}`,
+        targetId: `hero:${primary.id}`,
+        abilityId: ability.id,
+        runeName: ability.name,
+        label: `+${totalHealed} HP`,
+        heal: totalHealed,
+        vfxKind: 'holy',
+        durationMs: 850,
+      });
       await this.persistRoom(room);
       this.emitter.broadcastHydrate(room);
       return cb({ ok: true });
@@ -1304,6 +1347,16 @@ export class RoomManager {
       const ctx = getRoomAndUid(data.roomCode);
       if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
       cb(this.exploration.initiateEnterDoor(ctx.room, ctx.uid, data.targetRoomId));
+    });
+    socket.on('explore:disarm_trap', async (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(await this.exploration.disarmTrap(ctx.room, ctx.uid));
+    });
+    socket.on('explore:examine_lore', async (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(await this.exploration.examineLore(ctx.room, ctx.uid));
     });
     socket.on('explore:react', (data, cb) => {
       const ctx = getRoomAndUid(data.roomCode);

@@ -4,6 +4,8 @@ import {
   computeEffectiveStats,
   DIFFICULTY_CONFIGS,
   defaultRng,
+  getOppositeDirection,
+  getPartyTier,
   manhattanDistance,
   rollClassMatchedEquipment,
   rollConsumableDrop,
@@ -11,11 +13,14 @@ import {
   STANDARD_TIER1_MONSTER_IDS,
   tileKey,
   type AiDmResponse,
+  type DoorDirection,
+  type DungeonRoom,
   type ExplorationActionInput,
   type Rng,
   type SkillCheckRollResult,
   type TileCoord,
 } from '@dungeon/shared';
+import { getAveragePartyLevel } from './types.js';
 import type { AiDmProvider } from '../ai/aiDmProvider.js';
 import { createIdleVoiceState, type ActiveRoom, type RoomEmitter } from './types.js';
 
@@ -56,18 +61,56 @@ export class ExplorationController {
     return room.characters[player.characterId] ?? null;
   }
 
-  /** Initializes hero exploration tiles at the current room's spawn points. */
-  initRoomHeroPositions(room: ActiveRoom): void {
+  /** Initializes hero exploration tiles near the doorway wall they entered through (or default spawns). */
+  initRoomHeroPositions(room: ActiveRoom, enteredFromDirection?: DoorDirection): void {
     if (!room.dungeonGraph || !room.currentRoomId) return;
     const currentRoom = room.dungeonGraph.rooms[room.currentRoomId];
     if (!currentRoom) return;
+
+    const chars = Object.values(room.characters);
     const nextPositions: Record<string, TileCoord> = {};
-    Object.values(room.characters).forEach((char, idx) => {
-      const spawn = currentRoom.heroSpawns[idx] ?? {
-        x: 2 + (idx % 2),
-        y: Math.min(currentRoom.height - 2, 2 + Math.floor(idx / 2)),
-      };
-      nextPositions[char.id] = { x: spawn.x, y: spawn.y };
+
+    if (!enteredFromDirection) {
+      chars.forEach((char, idx) => {
+        const spawn = currentRoom.heroSpawns[idx] ?? {
+          x: 2 + (idx % 2),
+          y: Math.min(currentRoom.height - 2, 2 + Math.floor(idx / 2)),
+        };
+        nextPositions[char.id] = { x: spawn.x, y: spawn.y };
+      });
+      room.heroPositions = nextPositions;
+      return;
+    }
+
+    const blocked = new Set(currentRoom.obstacles.map((o) => tileKey(o.x, o.y)));
+    if (!currentRoom.cleared && currentRoom.monsterIds.length > 0) {
+      for (const s of currentRoom.enemySpawns.slice(0, currentRoom.monsterIds.length)) {
+        blocked.add(tileKey(s.x, s.y));
+      }
+    }
+
+    const midX = Math.floor(currentRoom.width / 2);
+    const midY = Math.floor(currentRoom.height / 2);
+    const anchor: TileCoord =
+      enteredFromDirection === 'north'
+        ? { x: midX, y: 1 }
+        : enteredFromDirection === 'south'
+          ? { x: midX, y: currentRoom.height - 2 }
+          : enteredFromDirection === 'west'
+            ? { x: 1, y: midY }
+            : { x: currentRoom.width - 2, y: midY };
+
+    const candidates: TileCoord[] = [];
+    for (let y = 1; y < currentRoom.height - 1; y++) {
+      for (let x = 1; x < currentRoom.width - 1; x++) {
+        if (!blocked.has(tileKey(x, y))) candidates.push({ x, y });
+      }
+    }
+    candidates.sort((a, b) => manhattanDistance(a, anchor) - manhattanDistance(b, anchor));
+
+    chars.forEach((char, idx) => {
+      const tile = candidates[idx] ?? anchor;
+      nextPositions[char.id] = { x: tile.x, y: tile.y };
     });
     room.heroPositions = nextPositions;
   }
@@ -138,19 +181,39 @@ export class ExplorationController {
       return { ok: false, error: `Walk next to ${prop.label} on the map first!` };
     }
 
+    if (prop.kind === 'statue' && currentRoom.roomType === 'story' && !currentRoom.storyDiscovered) {
+      return this.examineLore(room, uid);
+    }
+
     prop.interacted = true;
 
     if (prop.kind === 'chest') {
       const heroes = Object.values(room.characters);
-      const goldEach = 15;
+      const tier = getPartyTier(getAveragePartyLevel(room.characters));
+      const isVault = currentRoom.roomType === 'treasure';
+      const goldEach = isVault ? 30 * tier : 15;
+
       for (const h of heroes) {
         h.gold += goldEach;
+        if (isVault) {
+          const drop = rollConsumableDrop(this.rng);
+          h.inventory = addItemToInventory(h.inventory, drop.id, 1);
+          const vaultEquip = rollClassMatchedEquipment(h.classId, 'uncommon', this.rng);
+          if (vaultEquip) {
+            h.inventory = addItemToInventory(h.inventory, `equip:${vaultEquip.id}`, 1);
+          }
+        }
       }
-      const consumable = rollConsumableDrop(this.rng);
-      char.inventory = addItemToInventory(char.inventory, consumable.id, 1);
-      const equip = rollClassMatchedEquipment(char.classId, 'common', this.rng);
-      if (equip) {
-        char.inventory = addItemToInventory(char.inventory, `equip:${equip.id}`, 1);
+
+      const consumable = isVault ? null : rollConsumableDrop(this.rng);
+      let equipName: string | undefined;
+      if (!isVault && consumable) {
+        char.inventory = addItemToInventory(char.inventory, consumable.id, 1);
+        const equip = rollClassMatchedEquipment(char.classId, 'common', this.rng);
+        if (equip) {
+          char.inventory = addItemToInventory(char.inventory, `equip:${equip.id}`, 1);
+          equipName = equip.name;
+        }
       }
 
       const allChestsOpened = currentRoom.props
@@ -158,11 +221,13 @@ export class ExplorationController {
         .every((p) => p.interacted);
       if (allChestsOpened) currentRoom.looted = true;
 
-      const msg = equip
-        ? `${char.name} opens ${prop.label}! Found ${goldEach}g each, ${consumable.name}, and ${equip.name}!`
-        : `${char.name} opens ${prop.label}! Found ${goldEach}g each and ${consumable.name}!`;
+      const msg = isVault
+        ? `${char.name} unlocks ${prop.label}! Vault treasure: ${goldEach}g, a potion, and uncommon class gear for every hero!`
+        : equipName
+          ? `${char.name} opens ${prop.label}! Found ${goldEach}g each, ${consumable!.name}, and ${equipName}!`
+          : `${char.name} opens ${prop.label}! Found ${goldEach}g each and ${consumable!.name}!`;
       this.deps.emitter.appendLog(room, { kind: 'loot', speaker: char.name, text: msg });
-      await this.speakNarration(room, msg);
+      this.speakNarrationAsync(room, msg);
       await this.deps.emitter.persist(room);
       this.deps.emitter.broadcastHydrate(room);
       return { ok: true };
@@ -174,7 +239,7 @@ export class ExplorationController {
       speaker: 'DM',
       text: `${char.name} inspects ${prop.label}. ${propDesc}`,
     });
-    await this.speakNarration(room, propDesc);
+    this.speakNarrationAsync(room, propDesc);
     await this.deps.emitter.persist(room);
     this.deps.emitter.broadcastHydrate(room);
     return { ok: true };
@@ -293,6 +358,147 @@ export class ExplorationController {
     return { ok: true };
   }
 
+  /** Attempts a deterministic skill check to disarm an armed Trap room mechanism. */
+  async disarmTrap(room: ActiveRoom, uid: string): Promise<{ ok: boolean; error?: string }> {
+    if (room.status !== 'exploring' || !room.dungeonGraph || !room.currentRoomId) {
+      return { ok: false, error: 'Not currently exploring.' };
+    }
+    const char = this.requireChar(room, uid);
+    if (!char) return { ok: false, error: 'Character not found.' };
+    const currentRoom = room.dungeonGraph.rooms[room.currentRoomId];
+    const trap = currentRoom?.trap;
+    if (!currentRoom || !trap) {
+      return { ok: false, error: 'No trap found in this room.' };
+    }
+    if (trap.disarmed || trap.triggered) {
+      return { ok: false, error: 'This trap has already been handled.' };
+    }
+
+    const effectiveDc = Math.max(5, trap.dc + DIFFICULTY_CONFIGS[room.difficulty].skillDcMod);
+    const bonus = computeEffectiveStats(char).skillCheckBonus;
+    const rawD20 = this.rng.int(1, 20);
+    const total = rawD20 + bonus;
+    const passed = rawD20 === 20 || (rawD20 !== 1 && total >= effectiveDc);
+    const tier = getPartyTier(getAveragePartyLevel(room.characters));
+
+    if (passed) {
+      trap.disarmed = true;
+      currentRoom.inspected = true;
+      for (const p of currentRoom.props) {
+        if (p.kind === 'lever') p.interacted = true;
+      }
+      const xpGain = 20 * tier;
+      for (const h of Object.values(room.characters)) {
+        h.xp += xpGain;
+      }
+      const summary = `${char.name} disarms ${trap.name}! (+${xpGain} XP each)`;
+      this.deps.emitter.emitSkillCheck(room, {
+        actorCharacterId: char.id,
+        actorName: char.name,
+        checkType: trap.stat,
+        rawD20,
+        bonus,
+        total,
+        dc: effectiveDc,
+        passed: true,
+        summary,
+      });
+      this.deps.emitter.appendLog(room, {
+        kind: 'roll',
+        speaker: char.name,
+        text: `${trap.stat.toUpperCase()} d20(${rawD20})+${bonus}=${total} vs DC ${effectiveDc} — ${summary}`,
+      });
+      this.speakNarrationAsync(room, summary);
+    } else {
+      const dmg = await this.triggerRoomTrap(room, currentRoom, `${char.name} slips while disarming`);
+      const summary = `${char.name} triggers ${trap.name}! Party takes ${dmg} trap damage.`;
+      this.deps.emitter.emitSkillCheck(room, {
+        actorCharacterId: char.id,
+        actorName: char.name,
+        checkType: trap.stat,
+        rawD20,
+        bonus,
+        total,
+        dc: effectiveDc,
+        passed: false,
+        summary,
+      });
+    }
+
+    await this.deps.emitter.persist(room);
+    this.deps.emitter.broadcastHydrate(room);
+    return { ok: true };
+  }
+
+  private async triggerRoomTrap(
+    room: ActiveRoom,
+    trapRoom: DungeonRoom,
+    reason: string,
+  ): Promise<number> {
+    const trap = trapRoom.trap;
+    if (!trap || trap.disarmed || trap.triggered) return 0;
+    trap.triggered = true;
+    trapRoom.inspected = true;
+    for (const p of trapRoom.props) {
+      if (p.kind === 'lever') p.interacted = true;
+    }
+    const dmg = this.rng.rollDice(
+      trap.damageDice.count,
+      trap.damageDice.sides,
+      trap.damageDice.flat ?? 0,
+    ).total;
+    for (const h of Object.values(room.characters)) {
+      if (h.currentHp > 0) {
+        h.currentHp = Math.max(1, h.currentHp - dmg);
+      }
+    }
+    const msg = `${reason} — ${trap.name} springs! Living heroes take ${dmg} damage (down to 1 HP minimum).`;
+    this.deps.emitter.appendLog(room, { kind: 'combat', speaker: 'Trap', text: msg });
+    await this.speakNarration(room, msg);
+    return dmg;
+  }
+
+  /** Examines a Story Room's lore beat once, speaking it aloud and granting a one-time recovery boon. */
+  async examineLore(room: ActiveRoom, uid: string): Promise<{ ok: boolean; error?: string }> {
+    if (room.status !== 'exploring' || !room.dungeonGraph || !room.currentRoomId) {
+      return { ok: false, error: 'Not currently exploring.' };
+    }
+    const char = this.requireChar(room, uid);
+    if (!char) return { ok: false, error: 'Character not found.' };
+    const currentRoom = room.dungeonGraph.rooms[room.currentRoomId];
+    if (!currentRoom || currentRoom.roomType !== 'story') {
+      return { ok: false, error: 'No lore monument in this room.' };
+    }
+    if (currentRoom.storyDiscovered) {
+      return { ok: false, error: 'This story clue has already been discovered.' };
+    }
+
+    currentRoom.storyDiscovered = true;
+    currentRoom.inspected = true;
+    for (const p of currentRoom.props) {
+      if (p.kind === 'statue') p.interacted = true;
+    }
+
+    for (const h of Object.values(room.characters)) {
+      if (h.currentHp > 0) {
+        const hpGain = Math.max(3, Math.round(h.maxHp * 0.15));
+        const mpGain = Math.max(1, Math.round(h.maxMp * 0.15));
+        h.currentHp = Math.min(h.maxHp, h.currentHp + hpGain);
+        h.currentMp = Math.min(h.maxMp, h.currentMp + mpGain);
+      }
+    }
+
+    const lore =
+      currentRoom.storyBeat ??
+      'Ancient carvings reveal a warning left behind by earlier Rune Masters.';
+    const msg = `${char.name} uncovers a chronicle in ${currentRoom.name}: ${lore} (Party boon: +15% HP & MP!)`;
+    this.deps.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: msg });
+    this.speakNarrationAsync(room, lore);
+    await this.deps.emitter.persist(room);
+    this.deps.emitter.broadcastHydrate(room);
+    return { ok: true };
+  }
+
   initiateEnterDoor(
     room: ActiveRoom,
     uid: string,
@@ -305,8 +511,16 @@ export class ExplorationController {
     if (!char) return { ok: false, error: 'Character not found.' };
     const currentRoom = room.dungeonGraph.rooms[room.currentRoomId];
     const door = currentRoom?.doors.find((d) => d.targetRoomId === targetRoomId);
-    if (!door || door.locked) {
+    const targetRoom = room.dungeonGraph.rooms[targetRoomId];
+    if (!currentRoom || !door || door.locked || !targetRoom) {
       return { ok: false, error: 'Door is unavailable.' };
+    }
+    // No sneaking past living monsters into unvisited rooms! (Retreat to visited rooms allowed.)
+    if (!currentRoom.cleared && currentRoom.monsterIds.length > 0 && !targetRoom.visited) {
+      return {
+        ok: false,
+        error: 'Defeat the monsters before advancing into unexplored rooms!',
+      };
     }
     if (room.explorationVoice.phase !== 'idle') {
       return { ok: false, error: 'Action window is currently busy.' };
@@ -316,7 +530,7 @@ export class ExplorationController {
       characterId: char.id,
       characterName: char.name,
       source: 'door',
-      text: `opens ${door.label} to advance the party!`,
+      text: `opens ${door.label} to ${targetRoom.visited ? `return to ${targetRoom.name}` : 'advance the party'}!`,
       targetRoomId,
     });
     return { ok: true };
@@ -487,8 +701,24 @@ export class ExplorationController {
 
   private async movePartyToRoom(room: ActiveRoom, targetRoomId: string): Promise<void> {
     if (!room.dungeonGraph) return;
+    const prevRoom = room.currentRoomId ? room.dungeonGraph.rooms[room.currentRoomId] : undefined;
     const targetRoom = room.dungeonGraph.rooms[targetRoomId];
     if (!targetRoom) return;
+
+    const traversedDoor = prevRoom?.doors.find((d) => d.targetRoomId === targetRoomId);
+    const enteredFromDir = traversedDoor?.direction
+      ? getOppositeDirection(traversedDoor.direction)
+      : undefined;
+
+    // Rushing forward out of an armed Trap room triggers the trap once!
+    if (
+      prevRoom?.trap &&
+      !prevRoom.trap.disarmed &&
+      !prevRoom.trap.triggered &&
+      !targetRoom.visited
+    ) {
+      await this.triggerRoomTrap(room, prevRoom, 'The party rushes forward');
+    }
 
     const nowMs = Date.now();
     const elapsed =
@@ -497,16 +727,36 @@ export class ExplorationController {
         : room.elapsedSeconds;
     room.elapsedSeconds = elapsed;
 
-    // Boss steering: jump straight to boss room if >= 80% elapsed
-    const steerToBoss = shouldSteerToBoss(elapsed, room.targetDurationMinutes);
+    // Boss steering only redirects forward exploration into unvisited rooms
+    const steerToBoss =
+      !targetRoom.visited && shouldSteerToBoss(elapsed, room.targetDurationMinutes);
     const chosenRoom =
       steerToBoss && !room.dungeonGraph.rooms[room.dungeonGraph.bossRoomId]?.cleared
         ? room.dungeonGraph.rooms[room.dungeonGraph.bossRoomId]!
         : targetRoom;
 
+    const wasVisited = chosenRoom.visited;
     chosenRoom.visited = true;
     room.currentRoomId = chosenRoom.id;
-    this.initRoomHeroPositions(room);
+    this.initRoomHeroPositions(room, enteredFromDir);
+
+    if (wasVisited) {
+      // Backtracking never respawns monsters, refills loot, or replays first-entry narration!
+      this.deps.emitter.appendLog(room, {
+        kind: 'system',
+        text: `The party returns to ${chosenRoom.name}.`,
+      });
+      await this.deps.emitter.persist(room);
+      if (!chosenRoom.cleared && chosenRoom.monsterIds.length > 0) {
+        await this.deps.onStartCombat(room, {
+          isAmbush: false,
+          reason: `Returning to ${chosenRoom.name}`,
+        });
+        return;
+      }
+      this.deps.emitter.broadcastHydrate(room);
+      return;
+    }
 
     const transitionText = chosenRoom.transitionStory
       ? `${chosenRoom.transitionStory} ${chosenRoom.description}`
@@ -521,8 +771,8 @@ export class ExplorationController {
       text: fullEntryText,
     });
 
-    await this.speakNarration(room, fullEntryText);
     await this.deps.emitter.persist(room);
+    this.speakNarrationAsync(room, fullEntryText);
 
     // Uncleared combat/boss rooms launch directly into Phase 0 combat telegraph!
     if (!chosenRoom.cleared && chosenRoom.monsterIds.length > 0) {
@@ -602,7 +852,7 @@ export class ExplorationController {
       speaker: 'DM',
       text: res.narration,
     });
-    await this.speakNarration(room, res.narration);
+    this.speakNarrationAsync(room, res.narration);
 
     // Deterministic skill check / opposed check
     if (res.skillCheck) {
@@ -665,7 +915,7 @@ export class ExplorationController {
           speaker: 'DM',
           text: `${rollResult.passed ? 'SUCCESS' : 'FAILED'}: ${rollResult.summary}`,
         });
-        await this.speakNarration(room, rollResult.summary);
+        this.speakNarrationAsync(room, rollResult.summary);
       }
     }
 
@@ -757,7 +1007,7 @@ export class ExplorationController {
         speaker: 'DM',
         text: `Ambush! Your camp is spotted (${Math.round(diff.ambushChance * 100)}% risk on ${diff.label}) — draw your weapons!`,
       });
-      await this.speakNarration(room, 'Ambush! Enemies surge from the dark before you can rest.');
+      this.speakNarrationAsync(room, 'Ambush! Enemies surge from the dark before you can rest.');
       await this.deps.onStartCombat(room, {
         isAmbush: true,
         monsterIdsOverride: ambushMonsters,
@@ -779,6 +1029,11 @@ export class ExplorationController {
     await this.deps.emitter.persist(room);
     this.deps.emitter.broadcastHydrate(room);
     return { ambushed: false };
+  }
+
+  /** Fire-and-forget narration so room transitions & exploration actions update UI instantly. */
+  private speakNarrationAsync(room: ActiveRoom, text: string): void {
+    void this.speakNarration(room, text);
   }
 
   async speakNarration(room: ActiveRoom, text: string): Promise<void> {

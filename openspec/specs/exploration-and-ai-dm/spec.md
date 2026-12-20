@@ -14,7 +14,7 @@ The system SHALL generate and speak aloud on `/tv` a brief Origin Story introduc
 - **THEN** `/tv` displays and reads aloud a concise AI-generated Origin Story referencing the party's heroes and immediately loads Room 1 on the pixel map
 
 ### Requirement: Duration-paced dungeon graph and group movement
-The system SHALL generate a room graph sized to the selected session length—`30m` (3–4 rooms including boss), `1h` (5–6 rooms), `2h` (8–10 rooms), `4h` (12–15 rooms), or `Multiday` (unbounded campaign delve)—move the entire party together room-to-room, and steer the AI Dungeon Master toward the boss encounter once ~80% of target session time has elapsed for timed sessions (with no forced cutoff for `Multiday`).
+The system SHALL generate a connected 2D branching maze graph sized to the selected session length—`30m` (5–6 rooms including boss), `1h` (8–10 rooms), `2h` (11–14 rooms), `4h` (15–18 rooms), or `Multiday` (12–16 rooms)—connect rooms via two-way `north`/`south`/`east`/`west` doors, move the entire party together room-to-room, and steer the AI Dungeon Master toward the boss encounter once ~80% of target session time has elapsed for timed sessions (with no forced cutoff for `Multiday`).
 
 #### Scenario: Pacing director triggers boss climax
 - **WHEN** elapsed session time reaches ~80% of the chosen duration (`30m` or `1h`)
@@ -22,11 +22,15 @@ The system SHALL generate a room graph sized to the selected session length—`3
 
 #### Scenario: Extended timed dungeon sizing
 - **WHEN** the Host selects `2h` or `4h` for a dungeon run
-- **THEN** the system generates 8–10 rooms (for `2h`) or 12–15 rooms (for `4h`) including a boss sanctum and applies the ~80% pacing director against the chosen duration
+- **THEN** the system generates 11–14 rooms (for `2h`) or 15–18 rooms (for `4h`) including a boss sanctum and applies the ~80% pacing director against the chosen duration
 
 #### Scenario: Multiday session has no forced boss steering
 - **WHEN** the Host selects `Multiday` for a campaign delve
 - **THEN** the system never forces the 80% boss-cutoff steering directive regardless of elapsed time, letting the party explore at their own pace and pause/save between sessions
+
+#### Scenario: Branching maze navigation with compass exits
+- **WHEN** the party stands in a junction room with multiple unlocked exits
+- **THEN** `/play` displays compass-labeled exit buttons (`North`, `South`, `East`, `West`) showing destination room names for visited rooms or `Unexplored` for unvisited rooms
 
 ### Requirement: Push-to-Talk voice actions with text and quick-chip fallback
 The system SHALL let any player hold a Push-to-Talk button on `/play` during exploration to record a spoken action transcribed for the AI DM, and SHALL provide text input and quick action chips (`Inspect`, `Loot`, `Rest`, `Next Room`) as fallbacks.

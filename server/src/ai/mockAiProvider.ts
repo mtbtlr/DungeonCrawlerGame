@@ -48,15 +48,46 @@ export class MockAiDmProvider implements AiDmProvider {
         name:
           r.roomType === 'boss'
             ? 'Sanctum of the Rune Tyrant'
-            : (names[idx % (names.length - 1)] ?? `Chamber ${idx + 1}`),
+            : r.roomType === 'treasure'
+              ? 'Gilded Reliquary Vault'
+              : r.roomType === 'trap'
+                ? r.trapName
+                  ? `Corridor of the ${r.trapName}`
+                  : 'Cursed Dart Corridor'
+                : r.roomType === 'story'
+                  ? 'Hall of Echoing Murals'
+                  : (names[idx % (names.length - 1)] ?? `Chamber ${idx + 1}`),
         transitionStory:
           r.roomType === 'boss'
             ? 'The final iron gate groans open to a roar of crimson wind as the fractured seal blazes directly ahead.'
-            : `Cold air rushes down the narrow stairwell as the party pushes deeper into the vault toward the source of the curse.`,
+            : r.roomType === 'treasure'
+              ? 'A hidden side alcove opens to reveal gleaming brass coffers untouched by looters.'
+              : r.roomType === 'trap'
+                ? 'A cold draft whispers through narrow grooves carved across the flagstones ahead.'
+                : r.roomType === 'story'
+                  ? 'Soft amber light drifts from ancient carvings etched along this quiet sanctuary.'
+                  : `Cold air rushes down the narrow stairwell as the party pushes deeper into the vault toward the source of the curse.`,
         description:
           r.roomType === 'boss'
             ? 'A massive blood-red sigil burns across the floor as the dungeon overlord rises to meet you.'
-            : 'Red-lit braziers cast long shadows between rune-carved pillars as enemies wait ahead.',
+            : r.roomType === 'treasure'
+              ? 'Dusty gold glints along carved pedestals beside a heavy gilded vault chest.'
+              : r.roomType === 'trap'
+                ? 'Fresh scorch marks and hidden seam plates warn that a single careless step will spring the trap.'
+                : r.roomType === 'story'
+                  ? 'A towering rune monument preserves a lost chapter of the citadel’s tragic fall.'
+                  : 'Red-lit braziers cast long shadows between rune-carved pillars as enemies wait ahead.',
+        ...(r.roomType === 'story'
+          ? {
+              storyBeat:
+                'The monument reveals how the Rune Tyrant betrayed the circle and shattered the containment glyph—striking first before his dark sigil gathers power is the key to victory.',
+            }
+          : {}),
+        ...(r.roomType === 'trap'
+          ? {
+              trapDescription: `Worn pressure seams arm the ${r.trapName ?? 'hidden mechanism'}. Disarm it carefully before crossing onward.`,
+            }
+          : {}),
       })),
     };
   }

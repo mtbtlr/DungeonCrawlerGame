@@ -1,3 +1,4 @@
+import { getBossPartyScale } from '../data/difficulty.js';
 import {
   getBossMonsterIdsForTier,
   getStandardMonsterIdsForTier,
@@ -5,21 +6,72 @@ import {
 import type {
   BiomeId,
   Difficulty,
+  DoorDirection,
+  DungeonDoor,
   DungeonGraph,
   DungeonProp,
   DungeonRoom,
+  DungeonRoomType,
+  RoomTrap,
   SessionDurationMinutes,
   TileCoord,
 } from '../types/schema.js';
 import type { Rng } from './rng.js';
 
-const ROOM_NAMES = [
-  'Sunken Entry Hall',
+const DIR_DELTAS: Record<DoorDirection, { dx: number; dy: number }> = {
+  north: { dx: 0, dy: -1 },
+  south: { dx: 0, dy: 1 },
+  east: { dx: 1, dy: 0 },
+  west: { dx: -1, dy: 0 },
+};
+
+const DIR_LABELS: Record<DoorDirection, string> = {
+  north: 'Northern Arch',
+  south: 'Southern Gate',
+  east: 'Eastern Door',
+  west: 'Western Door',
+};
+
+const ALL_DIRS: DoorDirection[] = ['north', 'south', 'east', 'west'];
+
+export function getOppositeDirection(dir: DoorDirection): DoorDirection {
+  switch (dir) {
+    case 'north':
+      return 'south';
+    case 'south':
+      return 'north';
+    case 'east':
+      return 'west';
+    case 'west':
+      return 'east';
+  }
+}
+
+const COMBAT_ROOM_NAMES = [
   'Lantern Crypt',
   'Pillared Ossuary',
-  'Whispering Vault',
   'Flooded Cistern',
   'Ashen Antechamber',
+  'Bone Gallery',
+  'Guard Barracks',
+];
+
+const TREASURE_ROOM_NAMES = [
+  'Gilded Vault',
+  'Reliquary Alcove',
+  'Forgotten Hoard',
+];
+
+const TRAP_ROOM_NAMES = [
+  'Dart Corridor',
+  'Cursed Glyph Hall',
+  'Collapsing Passage',
+];
+
+const STORY_ROOM_NAMES = [
+  'Whispering Shrine',
+  'Hall of Echoing Murals',
+  'Fallen Scout Camp',
 ];
 
 const BOSS_ROOM_NAMES = ['Sanctum of the Dread Knight', 'Throne of Bones'];
@@ -30,7 +82,57 @@ const DUNGEON_TITLES = [
   'Barrow of the Hollow King',
 ];
 
-function buildRoomObstacles(width: number, height: number): TileCoord[] {
+const TRAP_TEMPLATES: Array<Pick<RoomTrap, 'name' | 'description' | 'stat'>> = [
+  {
+    name: 'Poison Dart Wall',
+    description:
+      'Tiny brass apertures line the mortar seams, linked to a sunken flagstone trigger plate.',
+    stat: 'perception',
+  },
+  {
+    name: 'Swinging Blade Pendulum',
+    description:
+      'Deep semicircular scars mark the ceiling where rusted iron scythes wait on a tripwire.',
+    stat: 'dexterity',
+  },
+  {
+    name: 'Volatile Rune Seal',
+    description:
+      'Fractured crimson glyphs hum faintly beneath the dust, poised to discharge arcane sparks.',
+    stat: 'arcana',
+  },
+];
+
+const STORY_BEATS = [
+  'Carved across the fractured stone mural are warnings of the wardens who broke their oath to seal the ancient threat below. A faint golden inscription grants brief clarity to the party.',
+  'Beside an extinguished lantern lies a tattered scout journal revealing the guardian’s cruel hunger for runic light. Reading the final pledge steels your resolve.',
+  'A kneeling marble monument murmurs forgotten hymns of the first Rune Masters. Its waning ember wraps around your shoulders like a quiet blessing.',
+];
+
+function getDoorCoord(dir: DoorDirection, width: number, height: number): TileCoord {
+  const midX = Math.floor(width / 2);
+  const midY = Math.floor(height / 2);
+  switch (dir) {
+    case 'north':
+      return { x: midX, y: 0 };
+    case 'south':
+      return { x: midX, y: height - 1 };
+    case 'east':
+      return { x: width - 1, y: midY };
+    case 'west':
+      return { x: 0, y: midY };
+  }
+}
+
+function isNearAnyDoor(x: number, y: number, doorCoords: TileCoord[]): boolean {
+  return doorCoords.some((d) => Math.abs(x - d.x) + Math.abs(y - d.y) <= 2);
+}
+
+function buildRoomObstacles(
+  width: number,
+  height: number,
+  doorCoords: TileCoord[],
+): TileCoord[] {
   const obstacles: TileCoord[] = [];
   for (let x = 0; x < width; x++) {
     obstacles.push({ x, y: 0 });
@@ -40,58 +142,139 @@ function buildRoomObstacles(width: number, height: number): TileCoord[] {
     obstacles.push({ x: 0, y });
     obstacles.push({ x: width - 1, y });
   }
-  // Richer tactical cover clusters with wide flanking lanes across large rooms
+
   const midX = Math.floor(width / 2);
   const midY = Math.floor(height / 2);
   const leftCol = Math.max(4, midX - 4);
   const rightCol = Math.min(width - 5, midX + 4);
 
-  obstacles.push(
+  const candidates: TileCoord[] = [
     { x: leftCol, y: 2 },
     { x: leftCol, y: height - 3 },
     { x: rightCol, y: 2 },
     { x: rightCol, y: height - 3 },
-  );
+  ];
 
-  // Central flanking pillars
   if (height >= 12) {
-    obstacles.push(
-      { x: midX - 1, y: midY - 2 },
-      { x: midX + 1, y: midY + 2 },
+    candidates.push(
+      { x: midX - 2, y: midY - 2 },
+      { x: midX + 2, y: midY + 2 },
     );
   }
   if (width >= 20) {
-    obstacles.push(
-      { x: midX, y: 2 },
-      { x: midX, y: height - 3 },
+    candidates.push(
+      { x: midX - 2, y: 2 },
+      { x: midX + 2, y: height - 3 },
     );
   }
 
+  for (const c of candidates) {
+    if (!isNearAnyDoor(c.x, c.y, doorCoords)) {
+      obstacles.push(c);
+    }
+  }
   return obstacles;
 }
 
-function buildSpawns(width: number, height: number): {
+function findNearestOpenSpawnTile(
+  preferred: TileCoord,
+  width: number,
+  height: number,
+  blocked: Set<string>,
+): TileCoord {
+  const clampX = (x: number) => Math.max(1, Math.min(width - 2, x));
+  const clampY = (y: number) => Math.max(1, Math.min(height - 2, y));
+  const start = { x: clampX(preferred.x), y: clampY(preferred.y) };
+  if (!blocked.has(`${start.x},${start.y}`)) return start;
+
+  for (let radius = 1; radius <= Math.max(width, height); radius++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        if (Math.abs(dx) !== radius && Math.abs(dy) !== radius) continue;
+        const cx = start.x + dx;
+        const cy = start.y + dy;
+        if (cx <= 0 || cy <= 0 || cx >= width - 1 || cy >= height - 1) continue;
+        if (!blocked.has(`${cx},${cy}`)) return { x: cx, y: cy };
+      }
+    }
+  }
+  return start;
+}
+
+function buildSpawns(
+  width: number,
+  height: number,
+  obstacles: TileCoord[] = [],
+): {
   heroSpawns: TileCoord[];
   enemySpawns: TileCoord[];
 } {
   const midY = Math.floor(height / 2);
-  return {
-    heroSpawns: [
-      { x: 2, y: midY - 1 },
-      { x: 2, y: midY },
-      { x: 3, y: midY - 1 },
-      { x: 3, y: midY },
-      { x: 2, y: Math.min(height - 2, midY + 1) },
-      { x: 3, y: Math.min(height - 2, midY + 1) },
-    ],
-    enemySpawns: [
-      { x: width - 4, y: midY - 1 },
-      { x: width - 4, y: midY },
-      { x: width - 3, y: midY - 2 },
-      { x: width - 3, y: midY + 1 },
-      { x: width - 5, y: midY + 2 },
-    ],
-  };
+  const blocked = new Set(obstacles.map((o) => `${o.x},${o.y}`));
+
+  const rawHeroSpawns: TileCoord[] = [
+    { x: 2, y: midY - 1 },
+    { x: 2, y: midY },
+    { x: 3, y: midY - 1 },
+    { x: 3, y: midY },
+    { x: 2, y: Math.min(height - 2, midY + 1) },
+    { x: 3, y: Math.min(height - 2, midY + 1) },
+  ];
+  const heroSpawns = rawHeroSpawns.map((t) => {
+    const resolved = findNearestOpenSpawnTile(t, width, height, blocked);
+    blocked.add(`${resolved.x},${resolved.y}`);
+    return resolved;
+  });
+
+  // Tightened center-right engagement band (~56%-64% room width, capped so separation stays <= 9 tiles)
+  const nearX = Math.max(6, Math.min(11, Math.round(width * 0.56)));
+  const farX = Math.max(nearX + 1, Math.min(13, Math.round(width * 0.64)));
+  const rawEnemySpawns: TileCoord[] = [
+    { x: nearX, y: midY - 1 },
+    { x: nearX, y: midY },
+    { x: farX, y: midY - 2 },
+    { x: farX, y: midY + 1 },
+    { x: nearX, y: midY + 2 },
+  ];
+  const enemySpawns = rawEnemySpawns.map((t) => {
+    const resolved = findNearestOpenSpawnTile(t, width, height, blocked);
+    blocked.add(`${resolved.x},${resolved.y}`);
+    return resolved;
+  });
+
+  return { heroSpawns, enemySpawns };
+}
+
+function coordKey(x: number, y: number): string {
+  return `${x},${y}`;
+}
+
+interface MazeNode {
+  id: string;
+  x: number;
+  y: number;
+  edges: Map<DoorDirection, string>;
+}
+
+function bfsDistances(
+  nodes: Map<string, MazeNode>,
+  startId: string,
+): Map<string, number> {
+  const dist = new Map<string, number>([[startId, 0]]);
+  const queue = [startId];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    const node = nodes.get(curr);
+    if (!node) continue;
+    const d = dist.get(curr) ?? 0;
+    for (const nextId of node.edges.values()) {
+      if (!dist.has(nextId)) {
+        dist.set(nextId, d + 1);
+        queue.push(nextId);
+      }
+    }
+  }
+  return dist;
 }
 
 export function generateDungeonGraph(
@@ -104,60 +287,208 @@ export function generateDungeonGraph(
 ): DungeonGraph {
   const roomCount =
     durationMinutes === 30
-      ? rng.int(3, 4)
+      ? rng.int(5, 6)
       : durationMinutes === 60
-        ? rng.int(5, 6)
+        ? rng.int(8, 10)
         : durationMinutes === 120
-          ? rng.int(8, 10)
+          ? rng.int(11, 14)
           : durationMinutes === 240
-            ? rng.int(12, 15)
-            : rng.int(8, 12); // Multiday (0) — expansive delve with no forced cutoff
-  const bossIdx = roomCount - 1;
+            ? rng.int(15, 18)
+            : rng.int(12, 16); // Multiday (0)
+
+  const nodes = new Map<string, MazeNode>();
+  const coordToId = new Map<string, string>();
+  const roomOrder: string[] = [];
+
+  const addNode = (x: number, y: number): MazeNode => {
+    const id = `room_${roomOrder.length + 1}`;
+    const node: MazeNode = { id, x, y, edges: new Map() };
+    nodes.set(id, node);
+    coordToId.set(coordKey(x, y), id);
+    roomOrder.push(id);
+    return node;
+  };
+
+  const linkNodes = (a: MazeNode, b: MazeNode, dirFromA: DoorDirection): void => {
+    a.edges.set(dirFromA, b.id);
+    b.edges.set(getOppositeDirection(dirFromA), a.id);
+  };
+
+  const startNode = addNode(0, 0);
+  const active: string[] = [startNode.id];
+
+  while (roomOrder.length < roomCount && active.length > 0) {
+    // 60% pick random existing active node -> creates branches & dead ends!
+    const pickIdx =
+      rng.next() < 0.6 ? rng.int(0, active.length - 1) : active.length - 1;
+    const parentId = active[pickIdx]!;
+    const parent = nodes.get(parentId)!;
+
+    const freeDirs = ALL_DIRS.filter((d) => {
+      const { dx, dy } = DIR_DELTAS[d];
+      return !coordToId.has(coordKey(parent.x + dx, parent.y + dy));
+    });
+
+    if (freeDirs.length === 0) {
+      active.splice(pickIdx, 1);
+      continue;
+    }
+
+    const dir = freeDirs[rng.int(0, freeDirs.length - 1)]!;
+    const { dx, dy } = DIR_DELTAS[dir];
+    const child = addNode(parent.x + dx, parent.y + dy);
+    linkNodes(parent, child, dir);
+    active.push(child.id);
+  }
+
+  // Optional ~15% loop edge while always keeping at least one non-entry dead-end leaf
+  const countNonEntryLeaves = () =>
+    roomOrder.filter((id) => id !== startNode.id && (nodes.get(id)?.edges.size ?? 0) === 1).length;
+
+  if (roomOrder.length >= 6 && countNonEntryLeaves() >= 2) {
+    for (const id of roomOrder) {
+      if (rng.next() > 0.15) continue;
+      const a = nodes.get(id)!;
+      for (const dir of ALL_DIRS) {
+        if (a.edges.has(dir)) continue;
+        const { dx, dy } = DIR_DELTAS[dir];
+        const neighborId = coordToId.get(coordKey(a.x + dx, a.y + dy));
+        if (!neighborId) continue;
+        const b = nodes.get(neighborId)!;
+        // Skip if linking eliminates our last non-entry dead ends
+        const leavesLost =
+          (a.id !== startNode.id && a.edges.size === 1 ? 1 : 0) +
+          (b.id !== startNode.id && b.edges.size === 1 ? 1 : 0);
+        if (countNonEntryLeaves() - leavesLost >= 1) {
+          linkNodes(a, b, dir);
+          break;
+        }
+      }
+    }
+  }
+
+  // Pick farthest node from start as Boss Sanctum
+  const distances = bfsDistances(nodes, startNode.id);
+  let bossId = roomOrder[roomOrder.length - 1]!;
+  let maxDist = -1;
+  for (const id of roomOrder) {
+    if (id === startNode.id) continue;
+    const d = distances.get(id) ?? 0;
+    if (d > maxDist) {
+      maxDist = d;
+      bossId = id;
+    }
+  }
+
+  // Assign room archetypes: guaranteed treasure, trap, and story rooms
+  const roleMap = new Map<string, DungeonRoomType>();
+  roleMap.set(startNode.id, 'entry');
+  roleMap.set(bossId, 'boss');
+
+  const remaining = roomOrder.filter((id) => !roleMap.has(id));
+  const deadEndLeaves = remaining
+    .filter((id) => (nodes.get(id)?.edges.size ?? 0) === 1)
+    .sort((a, b) => (distances.get(b) ?? 0) - (distances.get(a) ?? 0));
+  const corridors = remaining.filter((id) => (nodes.get(id)?.edges.size ?? 0) >= 2);
+
+  const assignFirstFree = (
+    preferred: string[],
+    fallback: string[],
+    type: DungeonRoomType,
+  ): boolean => {
+    const pick =
+      preferred.find((id) => !roleMap.has(id)) ??
+      fallback.find((id) => !roleMap.has(id));
+    if (!pick) return false;
+    roleMap.set(pick, type);
+    return true;
+  };
+
+  assignFirstFree(deadEndLeaves, remaining, 'treasure');
+  assignFirstFree(deadEndLeaves, remaining, 'story');
+  assignFirstFree(corridors, remaining, 'trap');
+
+  if (roomOrder.length >= 9) {
+    assignFirstFree(deadEndLeaves, remaining, 'treasure');
+    assignFirstFree(remaining, remaining, 'story');
+    assignFirstFree(corridors, remaining, 'trap');
+  }
+
+  for (const id of remaining) {
+    if (!roleMap.has(id)) roleMap.set(id, 'combat');
+  }
+
   const standardPool = getStandardMonsterIdsForTier(tier);
   const bossPool = getBossMonsterIdsForTier(tier);
   const bossMonsterId =
     bossPool[rng.int(0, bossPool.length - 1)] ?? 'dread_knight';
-  const title = DUNGEON_TITLES[rng.int(0, DUNGEON_TITLES.length - 1)] ?? DUNGEON_TITLES[0]!;
+  const title =
+    DUNGEON_TITLES[rng.int(0, DUNGEON_TITLES.length - 1)] ?? DUNGEON_TITLES[0]!;
 
   const rooms: Record<string, DungeonRoom> = {};
-  const roomOrder: string[] = [];
 
-  for (let i = 0; i < roomCount; i++) {
-    const id = `room_${i + 1}`;
-    roomOrder.push(id);
-    const isBoss = i === bossIdx;
-    const isEntry = i === 0;
+  roomOrder.forEach((id, i) => {
+    const node = nodes.get(id)!;
+    const roomType = roleMap.get(id) ?? 'combat';
+    const isBoss = roomType === 'boss';
+    const isEntry = roomType === 'entry';
     const width = isBoss ? 22 : rng.int(18, 20);
     const height = isBoss ? 14 : rng.int(12, 13);
-    const obstacles = buildRoomObstacles(width, height);
-    const { heroSpawns, enemySpawns } = buildSpawns(width, height);
 
-    const enemyCount = isBoss
-      ? Math.max(1, Math.min(3, Math.ceil(partySize / 2)))
-      : Math.max(2, Math.min(4, partySize));
+    const doors: DungeonDoor[] = [];
+    for (const dir of ALL_DIRS) {
+      const targetId = node.edges.get(dir);
+      if (!targetId) continue;
+      const coord = getDoorCoord(dir, width, height);
+      const leadsToBoss = targetId === bossId;
+      doors.push({
+        id: `${id}_door_${dir}`,
+        targetRoomId: targetId,
+        direction: dir,
+        label: leadsToBoss
+          ? `${dir[0]!.toUpperCase()}${dir.slice(1)} Boss Gate`
+          : DIR_LABELS[dir],
+        x: coord.x,
+        y: coord.y,
+        locked: false,
+      });
+    }
+
+    const doorCoords = doors.map((d) => ({ x: d.x, y: d.y }));
+    const obstacles = buildRoomObstacles(width, height, doorCoords);
+    const { heroSpawns, enemySpawns } = buildSpawns(width, height, obstacles);
 
     const monsterIds: string[] = [];
     if (isBoss) {
+      const startingMinions = getBossPartyScale(partySize).startingMinions;
       monsterIds.push(bossMonsterId);
-      for (let m = 1; m < enemyCount; m++) {
+      for (let m = 0; m < startingMinions; m++) {
         monsterIds.push(
           standardPool[rng.int(0, standardPool.length - 1)] ?? 'skeleton_guard',
         );
       }
-    } else if (!isEntry) {
+    } else if (roomType === 'combat') {
+      const enemyCount = partySize <= 1 ? 1 : Math.max(2, Math.min(4, partySize));
       for (let m = 0; m < enemyCount; m++) {
         monsterIds.push(
           standardPool[rng.int(0, standardPool.length - 1)] ?? 'goblin_scout',
         );
       }
-    } else if (tier === 1) {
-      // Room 1 holds a quick warm-up pack so action arrives fast!
-      monsterIds.push('goblin_scout', 'skeleton_guard');
-    } else {
-      for (let m = 0; m < 2; m++) {
+    } else if (isEntry) {
+      if (partySize <= 1) {
         monsterIds.push(
-          standardPool[rng.int(0, standardPool.length - 1)] ?? 'goblin_scout',
+          tier === 1
+            ? 'goblin_scout'
+            : (standardPool[rng.int(0, standardPool.length - 1)] ?? 'goblin_scout'),
         );
+      } else if (tier === 1) {
+        monsterIds.push('goblin_scout', 'skeleton_guard');
+      } else {
+        for (let m = 0; m < 2; m++) {
+          monsterIds.push(
+            standardPool[rng.int(0, standardPool.length - 1)] ?? 'goblin_scout',
+          );
+        }
       }
     }
 
@@ -178,33 +509,54 @@ export function generateDungeonGraph(
         y: 1,
         interacted: false,
       },
-      {
-        id: `${id}_torch_mid`,
-        kind: 'torch',
-        label: 'Rune Brazier',
-        x: Math.floor(width / 2),
-        y: 1,
-        interacted: false,
-      },
-      {
-        id: `${id}_rubble`,
-        kind: 'rubble',
-        label: 'Shattered Pillars',
-        x: Math.floor(width / 3),
-        y: height - 2,
-        interacted: false,
-      },
     ];
-    if (!isBoss) {
+
+    let trap: RoomTrap | undefined;
+    let storyBeat: string | undefined;
+    let storyDiscovered: boolean | undefined;
+
+    if (roomType === 'treasure') {
       props.push({
-        id: `${id}_chest`,
+        id: `${id}_vault_chest`,
         kind: 'chest',
-        label: 'Ironbound Chest',
+        label: 'Gilded Vault Chest',
         x: Math.floor(width / 2),
-        y: height - 2,
+        y: Math.floor(height / 2),
         interacted: false,
       });
-    } else {
+    } else if (roomType === 'trap') {
+      const tmpl = TRAP_TEMPLATES[rng.int(0, TRAP_TEMPLATES.length - 1)]!;
+      trap = {
+        name: tmpl.name,
+        description: tmpl.description,
+        stat: tmpl.stat,
+        dc: 10 + tier * 2,
+        damageDice: { count: 1, sides: 6, flat: tier },
+        disarmed: false,
+        triggered: false,
+      };
+      props.push({
+        id: `${id}_trap_mechanism`,
+        kind: 'lever',
+        label: tmpl.name,
+        x: Math.floor(width / 2),
+        y: Math.floor(height / 2),
+        interacted: false,
+        description: tmpl.description,
+      });
+    } else if (roomType === 'story') {
+      storyBeat = STORY_BEATS[rng.int(0, STORY_BEATS.length - 1)]!;
+      storyDiscovered = false;
+      props.push({
+        id: `${id}_lore_monument`,
+        kind: 'statue',
+        label: 'Ancient Lore Monument',
+        x: Math.floor(width / 2),
+        y: Math.floor(height / 2),
+        interacted: false,
+        description: storyBeat,
+      });
+    } else if (isBoss) {
       props.push({
         id: `${id}_altar`,
         kind: 'altar',
@@ -213,31 +565,48 @@ export function generateDungeonGraph(
         y: Math.floor(height / 2),
         interacted: false,
       });
+    } else {
+      props.push({
+        id: `${id}_chest`,
+        kind: 'chest',
+        label: 'Ironbound Chest',
+        x: Math.floor(width / 2) + 1,
+        y: height - 3,
+        interacted: false,
+      });
     }
 
-    const doors =
-      i < roomCount - 1
-        ? [
-            {
-              id: `${id}_door_next`,
-              targetRoomId: `room_${i + 2}`,
-              label: i + 1 === bossIdx ? 'Boss Gate' : 'Iron Door',
-              x: width - 1,
-              y: Math.floor(height / 2),
-              locked: false,
-            },
-          ]
-        : [];
-
     const name = isBoss
-      ? BOSS_ROOM_NAMES[rng.int(0, BOSS_ROOM_NAMES.length - 1)] ?? 'Boss Sanctum'
-      : ROOM_NAMES[i % ROOM_NAMES.length] ?? `Chamber ${i + 1}`;
+      ? (BOSS_ROOM_NAMES[rng.int(0, BOSS_ROOM_NAMES.length - 1)] ?? 'Boss Sanctum')
+      : isEntry
+        ? 'Sunken Entry Hall'
+        : roomType === 'treasure'
+          ? (TREASURE_ROOM_NAMES[i % TREASURE_ROOM_NAMES.length] ?? 'Gilded Vault')
+          : roomType === 'trap'
+            ? (TRAP_ROOM_NAMES[i % TRAP_ROOM_NAMES.length] ?? 'Trapped Passage')
+            : roomType === 'story'
+              ? (STORY_ROOM_NAMES[i % STORY_ROOM_NAMES.length] ?? 'Lore Chamber')
+              : (COMBAT_ROOM_NAMES[i % COMBAT_ROOM_NAMES.length] ?? `Chamber ${i + 1}`);
+
+    const description = isBoss
+      ? 'Ancient runes blaze across the sanctum floor as the dungeon overlord rises.'
+      : isEntry
+        ? 'Damp flagstones lead inward from the crypt entrance, branching into dark corridors.'
+        : roomType === 'treasure'
+          ? 'Gleaming brass lockboxes rest in a quiet side vault untouched for centuries.'
+          : roomType === 'trap'
+            ? 'Suspicious grooves and humming mechanisms betray an armed dungeon trap.'
+            : roomType === 'story'
+              ? 'Weathered carvings and silent relics preserve a crucial fragment of the dungeon’s past.'
+              : 'Torchlight flickers across carved pillars, scattered bones, and heavy ironwork.';
 
     rooms[id] = {
       id,
       name,
       index: i,
-      roomType: isBoss ? 'boss' : isEntry ? 'entry' : i === 2 ? 'puzzle' : 'combat',
+      roomType,
+      gridX: node.x,
+      gridY: node.y,
       width,
       height,
       obstacles,
@@ -246,17 +615,15 @@ export function generateDungeonGraph(
       heroSpawns,
       enemySpawns,
       monsterIds,
-      cleared: false,
+      cleared: monsterIds.length === 0,
       visited: isEntry,
       inspected: false,
       looted: false,
-      description: isBoss
-        ? 'Ancient runes blaze across the sanctum floor as the dungeon overlord rises.'
-        : isEntry
-          ? 'Damp flagstones lead inward from the crypt entrance, echoing with faint footsteps.'
-          : 'Torchlight flickers across carved pillars, scattered bones, and heavy ironwork.',
+      ...(trap ? { trap } : {}),
+      ...(storyBeat ? { storyBeat, storyDiscovered } : {}),
+      description,
     };
-  }
+  });
 
   return {
     id: `dungeon_${Date.now()}`,
@@ -266,9 +633,43 @@ export function generateDungeonGraph(
     difficulty,
     rooms,
     roomOrder,
-    startRoomId: roomOrder[0]!,
-    bossRoomId: roomOrder[bossIdx]!,
+    startRoomId: startNode.id,
+    bossRoomId: bossId,
   };
+}
+
+/** BFS shortest room path from `fromRoomId` to `toRoomId` inclusive (empty if unreachable). */
+export function findShortestRoomPath(
+  graph: DungeonGraph,
+  fromRoomId: string,
+  toRoomId: string,
+): string[] {
+  if (!graph.rooms[fromRoomId] || !graph.rooms[toRoomId]) return [];
+  if (fromRoomId === toRoomId) return [fromRoomId];
+
+  const prev = new Map<string, string | null>([[fromRoomId, null]]);
+  const queue: string[] = [fromRoomId];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    if (curr === toRoomId) break;
+    const room = graph.rooms[curr];
+    if (!room) continue;
+    for (const door of room.doors) {
+      if (!prev.has(door.targetRoomId) && graph.rooms[door.targetRoomId]) {
+        prev.set(door.targetRoomId, curr);
+        queue.push(door.targetRoomId);
+      }
+    }
+  }
+
+  if (!prev.has(toRoomId)) return [];
+  const path: string[] = [];
+  let cursor: string | null = toRoomId;
+  while (cursor) {
+    path.unshift(cursor);
+    cursor = prev.get(cursor) ?? null;
+  }
+  return path;
 }
 
 /** Returns true when elapsed time reaches >= 80% of target session duration. */

@@ -8,12 +8,14 @@ import {
   manhattanDistance,
   type BiomeId,
   type CharacterDoc,
+  type DungeonGraph,
   type DungeonRoom,
   type EquipmentSlot,
   type ExplorationVoiceState,
   type TileCoord,
 } from '@dungeon/shared';
 import { DungeonCanvas } from '../canvas/DungeonCanvas.js';
+import { RuneBonusChips, RuneGlyphIcon } from './RuneGlyph.js';
 import {
   computeEquipStatDiff,
   formatConsumableStats,
@@ -25,6 +27,7 @@ interface ExplorationControllerProps {
   character: CharacterDoc;
   partyCharacters: CharacterDoc[];
   room: DungeonRoom;
+  dungeonGraph?: DungeonGraph | null;
   biome?: BiomeId;
   heroPositions: Record<string, TileCoord>;
   voiceState: ExplorationVoiceState;
@@ -32,6 +35,8 @@ interface ExplorationControllerProps {
   ambushPercent: number;
   onExploreMove: (to: TileCoord) => void;
   onInteractProp: (propId: string) => void;
+  onDisarmTrap?: () => void;
+  onExamineLore?: () => void;
   onStartCombat: () => void;
   onStartVoice: () => void;
   onCancelVoice: () => void;
@@ -56,6 +61,7 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
   character,
   partyCharacters,
   room,
+  dungeonGraph,
   biome,
   heroPositions,
   voiceState,
@@ -63,6 +69,8 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
   ambushPercent,
   onExploreMove,
   onInteractProp,
+  onDisarmTrap,
+  onExamineLore,
   onStartCombat,
   onStartVoice,
   onCancelVoice,
@@ -343,13 +351,97 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
             </button>
           </div>
 
+          {room.trap && (
+            <div
+              className="card"
+              style={{
+                padding: 8,
+                borderColor: room.trap.disarmed
+                  ? 'var(--ok)'
+                  : room.trap.triggered
+                    ? 'var(--danger)'
+                    : 'var(--warn)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong className="small">{room.trap.name}</strong>
+                <span className={`badge ${room.trap.disarmed ? 'ready' : room.trap.triggered ? 'danger' : 'gold'}`}>
+                  {room.trap.disarmed ? 'DISARMED' : room.trap.triggered ? 'SPRUNG' : `DC ${room.trap.dc}`}
+                </span>
+              </div>
+              <div className="small muted">{room.trap.description}</div>
+              {!room.trap.disarmed && !room.trap.triggered && onDisarmTrap && (
+                <button className="gold" onClick={onDisarmTrap}>
+                  Disarm Trap ({room.trap.stat.toUpperCase()})
+                </button>
+              )}
+            </div>
+          )}
+
+          {room.roomType === 'story' && (
+            <div
+              className="card"
+              style={{
+                padding: 8,
+                borderColor: room.storyDiscovered ? 'var(--ok)' : '#78f0d8',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong className="small">Story Monument</strong>
+                <span className={`badge ${room.storyDiscovered ? 'ready' : ''}`}>
+                  {room.storyDiscovered ? 'DISCOVERED' : 'LORE CLUE'}
+                </span>
+              </div>
+              {room.storyDiscovered && room.storyBeat ? (
+                <div className="small muted">{room.storyBeat}</div>
+              ) : (
+                onExamineLore && (
+                  <button className="primary" onClick={onExamineLore}>
+                    Examine Lore Monument (+15% HP/MP boon)
+                  </button>
+                )
+              )}
+            </div>
+          )}
+
           {room.doors.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {room.doors.map((d) => (
-                <button key={d.id} className="gold" onClick={() => onEnterDoor(d.targetRoomId)}>
-                  Next Room: {d.label} (3s React Window)
-                </button>
-              ))}
+              {room.doors.map((d) => {
+                const target = dungeonGraph?.rooms[d.targetRoomId];
+                const isVisited = Boolean(target?.visited);
+                const monstersAlive = !room.cleared && room.monsterIds.length > 0;
+                const barred = monstersAlive && !isVisited;
+                const compass = d.direction
+                  ? `${d.direction[0]!.toUpperCase()}${d.direction.slice(1)}`
+                  : 'Exit';
+                const destLabel = isVisited
+                  ? `Back to ${target!.name}`
+                  : target?.roomType === 'boss'
+                    ? 'Boss Sanctum (Unexplored)'
+                    : 'Unexplored';
+                return (
+                  <button
+                    key={d.id}
+                    className={barred ? '' : isVisited ? '' : 'gold'}
+                    disabled={barred}
+                    onClick={() => onEnterDoor(d.targetRoomId)}
+                    style={{ textAlign: 'left', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+                  >
+                    <span>
+                      <strong>{compass}:</strong> {destLabel}
+                    </span>
+                    <span className="small muted">
+                      {barred ? 'Clear Monsters First' : isVisited ? 'Retreat' : '3s React'}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -390,8 +482,11 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
                 style={{ textAlign: 'left', padding: '8px 10px' }}
                 onClick={() => onCastRune(rune.id, runeTargetId)}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                  <strong>{rune.name}</strong>
+                <div className="rune-btn-header">
+                  <span className="rune-btn-title">
+                    <RuneGlyphIcon abilityId={rune.id} size={24} />
+                    <strong>{rune.name}</strong>
+                  </span>
                   <span className={`badge ${usableOutOfCombat ? 'ready' : ''}`}>
                     {usableOutOfCombat
                       ? rune.hpCost
@@ -400,7 +495,8 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
                       : 'Combat Only'}
                   </span>
                 </div>
-                <div className="small muted">{rune.description}</div>
+                <RuneBonusChips ability={rune} signatureRank={character.signatureRank} />
+                <div className="small muted" style={{ marginTop: 4 }}>{rune.description}</div>
               </button>
             );
           })}

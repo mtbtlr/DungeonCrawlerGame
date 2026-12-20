@@ -67,6 +67,25 @@ describe('GeminiAiDmProvider', () => {
     expect(res.effects).toEqual([]);
   });
 
+  it('falls back to the next text model when the primary model returns 503 high demand', async () => {
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('503 high demand'))
+      .mockResolvedValueOnce({ output_text: 'Live fallback model chronicle!' });
+    const client: InteractionsClientLike = { interactions: { create } };
+    const provider = new GeminiAiDmProvider({ client, betaClient: client });
+    const story = await provider.generateOriginStory({
+      partyName: 'Iron Blades',
+      dungeonTitle: 'Weeping Crypt',
+      difficulty: 'normal',
+      characters: [{ name: 'Aria', raceId: 'elf', classId: 'ranger' }],
+    });
+    expect(story).toBe('Live fallback model chronicle!');
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ model: 'gemini-3.5-flash-lite' });
+    expect(create.mock.calls[1]?.[0]).toMatchObject({ model: 'gemini-4-hydrogen' });
+  });
+
   it('falls back deterministically on timeout', async () => {
     const client: InteractionsClientLike = {
       interactions: {
@@ -82,19 +101,23 @@ describe('GeminiAiDmProvider', () => {
     expect(res.narration).toContain('Aria');
   });
 
-  it('transcribes audio via gemini-transcribe-1 and synthesizes TTS via gemini-3.8-flash-lite-tts', async () => {
-    const sttCreate = vi.fn().mockResolvedValue({ output_text: 'I open the iron door.' });
-    const ttsCreate = vi.fn().mockResolvedValue({
-      output_audio: { data: 'AAAA', mime_type: 'audio/wav' },
-    });
+  it('transcribes audio via gemini-transcribe-1 and synthesizes TTS via gemini-3.8-flash-lite-tts on v1beta', async () => {
+    const v1Create = vi.fn();
+    const betaCreate = vi
+      .fn()
+      .mockResolvedValueOnce({ output_text: 'I open the iron door.' })
+      .mockResolvedValueOnce({
+        output_audio: { data: 'AAAA', mime_type: 'audio/wav' },
+      });
     const provider = new GeminiAiDmProvider({
-      client: { interactions: { create: ttsCreate } },
-      betaClient: { interactions: { create: sttCreate } },
+      client: { interactions: { create: v1Create } },
+      betaClient: { interactions: { create: betaCreate } },
     });
 
     const transcript = await provider.transcribeAudio('BBB', 'audio/webm;codecs=opus');
     expect(transcript).toBe('I open the iron door.');
-    expect(sttCreate).toHaveBeenCalledWith(
+    expect(betaCreate).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         model: 'gemini-transcribe-1',
         input: [{ type: 'audio', data: 'BBB', mime_type: 'audio/webm' }],
@@ -103,13 +126,15 @@ describe('GeminiAiDmProvider', () => {
 
     const audio = await provider.synthesizeSpeech('Welcome, heroes.');
     expect(audio).toEqual({ audioBase64: 'AAAA', mimeType: 'audio/wav' });
-    expect(ttsCreate).toHaveBeenCalledWith(
+    expect(betaCreate).toHaveBeenNthCalledWith(
+      2,
       expect.objectContaining({
         model: 'gemini-3.8-flash-lite-tts',
         response_format: { type: 'audio' },
       }),
     );
-    const ttsCallArg = ttsCreate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(v1Create).not.toHaveBeenCalled();
+    const ttsCallArg = betaCreate.mock.calls[1]?.[0] as Record<string, unknown>;
     expect(ttsCallArg).not.toHaveProperty('response_modalities');
   });
 
@@ -269,5 +294,50 @@ describe('GeminiAiDmProvider', () => {
     const fbRecap = await slowProvider.generateRecap(recapInput);
     expect(fbRecap).toContain('Previously on Rune Masters');
     expect(fbRecap).toContain('Iron Vanguard');
+  });
+
+  it('caches TTS clips (bounded LRU), enforces fast TTS timeout, and trips 429 circuit breaker', async () => {
+    const betaCreate = vi.fn().mockResolvedValue({
+      output_audio: { data: 'QUJDRA==', mime_type: 'audio/wav' },
+    });
+    const provider = new GeminiAiDmProvider({
+      client: { interactions: { create: vi.fn() } },
+      betaClient: { interactions: { create: betaCreate } },
+      maxTtsCacheEntries: 2,
+      ttsTimeoutMs: 30,
+      ttsRateLimitCooldownMs: 60_000,
+    });
+
+    const first = await provider.synthesizeSpeech('The crypt shivers.');
+    const second = await provider.synthesizeSpeech('  The crypt shivers. ');
+    expect(first.audioBase64).toBe('QUJDRA==');
+    expect(second.audioBase64).toBe('QUJDRA==');
+    expect(betaCreate).toHaveBeenCalledTimes(1); // Cache hit!
+
+    // Evicts oldest when exceeding maxTtsCacheEntries = 2
+    await provider.synthesizeSpeech('Second line.');
+    await provider.synthesizeSpeech('Third line.');
+    await provider.synthesizeSpeech('The crypt shivers.');
+    expect(betaCreate).toHaveBeenCalledTimes(4);
+
+    // 429 trips circuit breaker so next call fails fast with 0 network calls
+    const rateBeta = vi.fn().mockRejectedValue(new Error('429 Rate limit exceeded'));
+    const limited = new GeminiAiDmProvider({
+      client: { interactions: { create: vi.fn() } },
+      betaClient: { interactions: { create: rateBeta } },
+      ttsRateLimitCooldownMs: 60_000,
+    });
+    await expect(limited.synthesizeSpeech('Hello')).rejects.toThrow(/429/);
+    await expect(limited.synthesizeSpeech('World')).rejects.toThrow(/cooldown/i);
+    expect(rateBeta).toHaveBeenCalledTimes(1);
+
+    // Slow TTS hits fast ttsTimeoutMs
+    const slowBeta = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const slowTts = new GeminiAiDmProvider({
+      client: { interactions: { create: vi.fn() } },
+      betaClient: { interactions: { create: slowBeta } },
+      ttsTimeoutMs: 25,
+    });
+    await expect(slowTts.synthesizeSpeech('Slow line')).rejects.toThrow(/timed out/i);
   });
 });

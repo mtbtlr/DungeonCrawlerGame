@@ -3,32 +3,79 @@ import {
   BiomeIdSchema,
   COUCH_REACTIONS,
   createSeededRng,
+  findShortestRoomPath,
   generateDungeonGraph,
   getBossMonsterIdsForTier,
+  getOppositeDirection,
   getStandardMonsterIdsForTier,
   MONSTER_DEFS,
   shouldSteerToBoss,
 } from '../index.js';
 
 describe('Dungeon Graph Generator & Pacing', () => {
-  it('generates 3-4 rooms for 30m and 5-6 rooms for 1h ending in a boss room', () => {
+  it('generates connected 2D branching mazes with reciprocal cardinal doors and room archetypes', () => {
     const d30 = generateDungeonGraph(30, 'normal', createSeededRng(100), 3);
-    expect(d30.roomOrder.length).toBeGreaterThanOrEqual(3);
-    expect(d30.roomOrder.length).toBeLessThanOrEqual(4);
+    expect(d30.roomOrder.length).toBeGreaterThanOrEqual(5);
+    expect(d30.roomOrder.length).toBeLessThanOrEqual(6);
     expect(d30.rooms[d30.bossRoomId]?.roomType).toBe('boss');
 
     const d60 = generateDungeonGraph(60, 'hard', createSeededRng(101), 4);
-    expect(d60.roomOrder.length).toBeGreaterThanOrEqual(5);
-    expect(d60.roomOrder.length).toBeLessThanOrEqual(6);
+    expect(d60.roomOrder.length).toBeGreaterThanOrEqual(8);
+    expect(d60.roomOrder.length).toBeLessThanOrEqual(10);
     expect(d60.rooms[d60.bossRoomId]?.roomType).toBe('boss');
 
-    for (const room of Object.values(d30.rooms)) {
-      expect(room.width).toBeGreaterThanOrEqual(18);
-      expect(room.width).toBeLessThanOrEqual(22);
-      expect(room.height).toBeGreaterThanOrEqual(12);
-      expect(room.height).toBeLessThanOrEqual(14);
-      expect(room.heroSpawns.length).toBeGreaterThanOrEqual(4);
-      expect(room.enemySpawns.length).toBeGreaterThanOrEqual(4);
+    for (const graph of [d30, d60]) {
+      const types = new Set(Object.values(graph.rooms).map((r) => r.roomType));
+      expect(types.has('entry')).toBe(true);
+      expect(types.has('boss')).toBe(true);
+      expect(types.has('treasure')).toBe(true);
+      expect(types.has('trap')).toBe(true);
+      expect(types.has('story')).toBe(true);
+
+      // Every room reachable from start, all doors reciprocal, interior doorway buffer clear
+      for (const room of Object.values(graph.rooms)) {
+        expect(room.gridX).toBeTypeOf('number');
+        expect(room.gridY).toBeTypeOf('number');
+        expect(room.width).toBeGreaterThanOrEqual(18);
+        expect(room.width).toBeLessThanOrEqual(22);
+        expect(room.height).toBeGreaterThanOrEqual(12);
+        expect(room.height).toBeLessThanOrEqual(14);
+        const path = findShortestRoomPath(graph, graph.startRoomId, room.id);
+        expect(path[0]).toBe(graph.startRoomId);
+        expect(path[path.length - 1]).toBe(room.id);
+
+        for (const door of room.doors) {
+          expect(door.direction).toBeTruthy();
+          const target = graph.rooms[door.targetRoomId];
+          expect(target).toBeDefined();
+          const reciprocal = target!.doors.find(
+            (td) => td.targetRoomId === room.id,
+          );
+          expect(reciprocal).toBeDefined();
+          expect(reciprocal!.direction).toBe(
+            getOppositeDirection(door.direction!),
+          );
+          // No interior obstacles within 2 tiles of any doorway
+          const interiorBlocked = room.obstacles.filter(
+            (o) =>
+              o.x > 0 &&
+              o.y > 0 &&
+              o.x < room.width - 1 &&
+              o.y < room.height - 1 &&
+              Math.abs(o.x - door.x) + Math.abs(o.y - door.y) <= 2,
+          );
+          expect(interiorBlocked).toHaveLength(0);
+        }
+      }
+
+      // Boss path helper returns connected path ending at boss
+      const bossPath = findShortestRoomPath(
+        graph,
+        graph.startRoomId,
+        graph.bossRoomId,
+      );
+      expect(bossPath.length).toBeGreaterThanOrEqual(2);
+      expect(bossPath[bossPath.length - 1]).toBe(graph.bossRoomId);
     }
   });
 
@@ -46,21 +93,21 @@ describe('Dungeon Graph Generator & Pacing', () => {
 
   it('scales room counts for 2h, 4h, and Multiday and picks tier-matched monsters', () => {
     const d120 = generateDungeonGraph(120, 'normal', createSeededRng(200), 4, 2);
-    expect(d120.roomOrder.length).toBeGreaterThanOrEqual(8);
-    expect(d120.roomOrder.length).toBeLessThanOrEqual(10);
+    expect(d120.roomOrder.length).toBeGreaterThanOrEqual(11);
+    expect(d120.roomOrder.length).toBeLessThanOrEqual(14);
     const bossT2 = d120.rooms[d120.bossRoomId]!.monsterIds[0]!;
     expect(MONSTER_DEFS[bossT2]?.tier).toBe(2);
     expect(MONSTER_DEFS[bossT2]?.isBoss).toBe(true);
 
     const d240 = generateDungeonGraph(240, 'hard', createSeededRng(201), 4, 3);
-    expect(d240.roomOrder.length).toBeGreaterThanOrEqual(12);
-    expect(d240.roomOrder.length).toBeLessThanOrEqual(15);
+    expect(d240.roomOrder.length).toBeGreaterThanOrEqual(15);
+    expect(d240.roomOrder.length).toBeLessThanOrEqual(18);
     const bossT3 = d240.rooms[d240.bossRoomId]!.monsterIds[0]!;
     expect(MONSTER_DEFS[bossT3]?.tier).toBe(3);
 
     const dMulti = generateDungeonGraph(0, 'nightmare', createSeededRng(202), 4, 4);
-    expect(dMulti.roomOrder.length).toBeGreaterThanOrEqual(8);
-    expect(dMulti.roomOrder.length).toBeLessThanOrEqual(12);
+    expect(dMulti.roomOrder.length).toBeGreaterThanOrEqual(12);
+    expect(dMulti.roomOrder.length).toBeLessThanOrEqual(16);
     const bossT4 = dMulti.rooms[dMulti.bossRoomId]!.monsterIds[0]!;
     expect(MONSTER_DEFS[bossT4]?.tier).toBe(4);
 
@@ -96,5 +143,44 @@ describe('Dungeon Graph Generator & Pacing', () => {
       'skull',
       'shield',
     ]);
+  });
+
+  it('tightens enemy spawns obstacle-safely within engagement distance of hero spawns', () => {
+    const graph = generateDungeonGraph(60, 'normal', createSeededRng(404), 4);
+    for (const room of Object.values(graph.rooms)) {
+      const blocked = new Set(room.obstacles.map((o) => `${o.x},${o.y}`));
+      const allSpawns = [...room.heroSpawns, ...room.enemySpawns];
+      const seen = new Set<string>();
+      for (const s of allSpawns) {
+        const key = `${s.x},${s.y}`;
+        expect(blocked.has(key)).toBe(false);
+        expect(seen.has(key)).toBe(false);
+        seen.add(key);
+        expect(s.x).toBeGreaterThan(0);
+        expect(s.y).toBeGreaterThan(0);
+        expect(s.x).toBeLessThan(room.width - 1);
+        expect(s.y).toBeLessThan(room.height - 1);
+      }
+      // Closest hero-to-enemy Chebyshev separation <= 9 even in widest rooms
+      const hero = room.heroSpawns[0]!;
+      const enemy = room.enemySpawns[0]!;
+      const sep = Math.max(Math.abs(enemy.x - hero.x), Math.abs(enemy.y - hero.y));
+      expect(sep).toBeLessThanOrEqual(9);
+    }
+  });
+
+  it('scales boss starting minions and solo room counts by party size', () => {
+    const solo = generateDungeonGraph(30, 'normal', createSeededRng(505), 1);
+    expect(solo.rooms[solo.startRoomId]!.monsterIds).toHaveLength(1);
+    expect(solo.rooms[solo.bossRoomId]!.monsterIds).toHaveLength(1); // boss only, 0 minions
+
+    const duo = generateDungeonGraph(30, 'normal', createSeededRng(506), 2);
+    expect(duo.rooms[duo.bossRoomId]!.monsterIds).toHaveLength(1); // boss only, 0 minions
+
+    const trio = generateDungeonGraph(30, 'normal', createSeededRng(507), 3);
+    expect(trio.rooms[trio.bossRoomId]!.monsterIds).toHaveLength(2); // boss + 1 minion
+
+    const party5 = generateDungeonGraph(30, 'normal', createSeededRng(508), 5);
+    expect(party5.rooms[party5.bossRoomId]!.monsterIds).toHaveLength(3); // boss + 2 minions
   });
 });

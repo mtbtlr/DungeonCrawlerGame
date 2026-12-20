@@ -23,6 +23,7 @@ import {
   drawMeleeCleaveVfx,
   drawProjectileVfx,
   drawPropSprite,
+  drawRuneFlashOverlay,
   drawWallTile,
 } from './pixelSprites.js';
 
@@ -462,6 +463,19 @@ export const DungeonCanvas: React.FC<DungeonCanvasProps> = ({
       }
 
       ctx.restore();
+
+      // 6.5 TV Rune Flash sigil overlay (works in BOTH combat AND exploration!)
+      if (mode === 'tv' && anim && anim.event.abilityId) {
+        drawRuneFlashOverlay(
+          ctx,
+          canvasW / 2,
+          canvasH / 2 - 12,
+          Math.min(canvasW, canvasH) * 0.34,
+          animT,
+          anim.event.abilityId,
+          anim.event.runeName,
+        );
+      }
 
       // 7. Ambient biome particles (drifting dust, embers, snow, spores, starlight)
       const pList = particlesRef.current?.list ?? [];

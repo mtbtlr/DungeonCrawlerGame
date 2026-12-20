@@ -26,6 +26,10 @@ export interface DungeonBlueprintInput {
   rooms: Array<{
     id: string;
     roomType: DungeonRoom['roomType'];
+    gridX?: number;
+    gridY?: number;
+    neighbors?: Array<{ direction: string; targetRoomId: string }>;
+    trapName?: string;
     monsterIds: string[];
     props: Array<{ id: string; kind: string; label: string }>;
   }>;
@@ -41,6 +45,8 @@ export interface DungeonBlueprintResult {
     name: string;
     transitionStory?: string;
     description: string;
+    storyBeat?: string;
+    trapDescription?: string;
     propDescriptions?: Record<string, string>;
   }>;
 }

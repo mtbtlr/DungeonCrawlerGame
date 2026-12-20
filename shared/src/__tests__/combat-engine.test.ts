@@ -5,15 +5,21 @@ import {
   applyDefend,
   applyHeal,
   applyPostFightRewards,
+  chebyshevDistance,
   createCharacterAtLevel,
   createCombatState,
   createSeededRng,
   createStarterCharacter,
   EQUIPMENT_DEFS,
+  findDashLandingTile,
   generateDungeonGraph,
   getAbilityDef,
+  getBossPartyScale,
+  getEffectiveAbilityRange,
   getReachableTiles,
+  getValidDashTargets,
   getValidEnemyTargets,
+  isRangedThreatened,
   rollAttack,
   type Rng,
 } from '../index.js';
@@ -36,7 +42,7 @@ function fixedRng(seq: number[]): Rng {
 }
 
 describe('Deterministic Combat Engine', () => {
-  it('rolls physical vs AC and offensive magic vs Magic Defense', () => {
+  it('uses Model 2 rare-miss impact rolls with AC/Magic Defense mitigation and overflow penetration', () => {
     const wizard = createStarterCharacter({
       id: 'w1',
       ownerUid: 'u1',
@@ -45,7 +51,7 @@ describe('Deterministic Combat Engine', () => {
       classId: 'wizard',
     });
     const room = generateDungeonGraph(30, 'normal', createSeededRng(1), 1).rooms['room_1']!;
-    room.monsterIds = ['skeleton_guard']; // High AC 16, low Magic Defense 9
+    room.monsterIds = ['skeleton_guard'];
     const state = createCombatState({
       room,
       characters: [wizard],
@@ -54,30 +60,77 @@ describe('Deterministic Combat Engine', () => {
     });
     const hero = state.units['hero:w1']!;
     const skel = Object.values(state.units).find((u) => u.kind === 'enemy')!;
+    skel.ac = 20;
+    skel.magicDefense = 8;
 
-    const phys = rollAttack({
+    // Natural 1 is a rare miss (0 dmg)
+    const miss = rollAttack({
       attacker: hero,
       defender: skel,
       damageKind: 'physical',
       damageDice: { count: 1, sides: 6 },
-      rng: fixedRng([6]), // 6 + 2 = 8 < AC 16 -> miss
+      rng: fixedRng([1]),
     });
-    expect(phys.hit).toBe(false);
-    expect(phys.defenseStat).toBe('AC');
+    expect(miss.hit).toBe(false);
+    expect(miss.isFumble).toBe(true);
+    expect(miss.damage).toBe(0);
 
+    // 2-4 is a Glancing Hit (75% base damage before armor)
+    const glance = rollAttack({
+      attacker: hero,
+      defender: skel,
+      damageKind: 'magic',
+      damageDice: { count: 1, sides: 8, flat: 0 },
+      rng: fixedRng([3, 8]), // base 8 -> 75% = 6, plus overflow vs MagDef 8
+    });
+    expect(glance.hit).toBe(true);
+    expect(glance.isGlancing).toBe(true);
+    expect(glance.damage).toBeLessThanOrEqual(8);
+
+    // Physical vs high AC absorbs damage (capped at 45%)
+    const phys = rollAttack({
+      attacker: hero,
+      defender: skel,
+      damageKind: 'physical',
+      damageDice: { count: 1, sides: 10, flat: 0 },
+      rng: fixedRng([10, 10]), // Solid Hit, base 10, AC 20 vs low phys bonus
+    });
+    expect(phys.hit).toBe(true);
+    expect(phys.isGlancing).toBe(false);
+    expect(phys.defenseStat).toBe('AC');
+    expect(phys.mitigationPercent).toBeGreaterThan(0);
+    expect(phys.mitigationPercent).toBeLessThanOrEqual(45);
+    expect(phys.armorMitigated).toBeGreaterThan(0);
+    expect(phys.damage).toBeLessThan(10);
+
+    // Magic vs low MagDef deals overflow penetration instead of being absorbed
     const mag = rollAttack({
       attacker: hero,
       defender: skel,
       damageKind: 'magic',
-      damageDice: { count: 1, sides: 8, flat: 3 },
-      rng: fixedRng([6]), // 6 + 6 = 12 >= MagDef 9 -> hit!
+      damageDice: { count: 1, sides: 8, flat: 2 },
+      rng: fixedRng([12, 6]), // base 8, high magic mod vs MagDef 8
     });
     expect(mag.hit).toBe(true);
     expect(mag.defenseStat).toBe('Magic Defense');
-    expect(mag.damage).toBeGreaterThan(0);
+    expect(mag.armorMitigated).toBe(0);
+    expect(mag.penetrationBonus).toBeGreaterThan(0);
+    expect(mag.damage).toBeGreaterThan(8);
+
+    // Close-quarters penalty reduces effective modifier by 2
+    const cq = rollAttack({
+      attacker: hero,
+      defender: skel,
+      damageKind: 'magic',
+      damageDice: { count: 1, sides: 8, flat: 2 },
+      closeQuartersPenalty: 2,
+      rng: fixedRng([12, 6]),
+    });
+    expect(cq.closeQuartersPenalty).toBe(2);
+    expect(cq.modifier).toBe(mag.modifier - 2);
   });
 
-  it('triggers Halfling Lucky reroll on first Natural 1 and Natural 20 double dice crit', () => {
+  it('triggers Halfling Lucky reroll on first Natural 1 and Natural 20 armor-piercing crit', () => {
     const halfling = createStarterCharacter({
       id: 'h1',
       ownerUid: 'u1',
@@ -95,6 +148,7 @@ describe('Deterministic Combat Engine', () => {
     });
     const hero = state.units['hero:h1']!;
     const gob = Object.values(state.units).find((u) => u.kind === 'enemy')!;
+    gob.ac = 30; // Extreme AC — crit must still pierce all armor!
 
     const lucky = rollAttack({
       attacker: hero,
@@ -113,11 +167,78 @@ describe('Deterministic Combat Engine', () => {
       defender: gob,
       damageKind: 'physical',
       damageDice: { count: 1, sides: 6, flat: 1 },
-      rng: fixedRng([20, 4, 5]), // Nat 20 -> rolls 2d6 + 1 = 10
+      rng: fixedRng([20, 4, 5]), // Nat 20 -> rolls 2d6 + 1 = 10, bypasses AC 30!
     });
     expect(crit.isCrit).toBe(true);
     expect(crit.hit).toBe(true);
+    expect(crit.armorMitigated).toBe(0);
     expect(crit.damage).toBe(10);
+  });
+
+  it('supports 8-way diagonal attacks while keeping walking 4-way cardinal and resolves dash landings', () => {
+    const fighter = createStarterCharacter({
+      id: 'f1',
+      ownerUid: 'u1',
+      name: 'Bram',
+      raceId: 'human',
+      classId: 'fighter',
+    });
+    const rogue = createStarterCharacter({
+      id: 'rg1',
+      ownerUid: 'u2',
+      name: 'Vex',
+      raceId: 'elf',
+      classId: 'rogue',
+    });
+    const room = generateDungeonGraph(30, 'normal', createSeededRng(3), 1).rooms['room_1']!;
+    room.width = 14;
+    room.height = 10;
+    room.obstacles = [];
+    room.monsterIds = ['goblin_scout'];
+    room.heroSpawns = [
+      { x: 4, y: 4 },
+      { x: 2, y: 4 },
+    ];
+    room.enemySpawns = [{ x: 5, y: 5 }]; // Diagonal adjacent to fighter!
+    const state = createCombatState({
+      room,
+      characters: [fighter, rogue],
+      difficulty: 'normal',
+      isAmbush: false,
+    });
+    const fUnit = state.units['hero:f1']!;
+    const rUnit = state.units['hero:rg1']!;
+    const gob = Object.values(state.units).find((u) => u.kind === 'enemy')!;
+
+    expect(chebyshevDistance(fUnit, gob)).toBe(1);
+    expect(getValidEnemyTargets(fUnit, fUnit, 1, state)).toHaveLength(1);
+    expect(isRangedThreatened(fUnit, state.units)).toBe(true);
+
+    // 4-way walking cannot squeeze diagonally through two blocking pillars
+    state.obstacles = [
+      { x: 5, y: 4 },
+      { x: 4, y: 5 },
+    ];
+    fUnit.moveRange = 1;
+    const reachable = getReachableTiles(fUnit, state);
+    expect(reachable.some((t) => t.x === 5 && t.y === 5)).toBe(false);
+
+    // Open field dash landing for Rogue 4 tiles away
+    state.obstacles = [];
+    gob.x = 6;
+    gob.y = 4;
+    const landing = findDashLandingTile(rUnit, gob, 4, state, { ignoreEnemyCollision: true });
+    expect(landing).not.toBeNull();
+    expect(chebyshevDistance(landing!, gob)).toBe(1);
+    expect(getValidDashTargets(rUnit, 4, state, { ignoreEnemyCollision: true })).toHaveLength(1);
+
+    // Completely encircled target returns null for dash landing
+    state.obstacles = [
+      { x: 5, y: 3 }, { x: 6, y: 3 }, { x: 7, y: 3 },
+      { x: 5, y: 4 },                 { x: 7, y: 4 },
+      { x: 5, y: 5 }, { x: 6, y: 5 }, { x: 7, y: 5 },
+    ];
+    expect(findDashLandingTile(rUnit, gob, 6, state)).toBeNull();
   });
 
   it('grants Dwarf extra MP regen on Defend and supports Wizard Blood Tap', () => {
@@ -393,5 +514,42 @@ describe('Deterministic Combat Engine', () => {
     expect(lu.pendingPerkLevels).toEqual([4]);
     expect(lu.signatureUpgraded).toBe(true);
     expect(hero.signatureRank).toBeGreaterThanOrEqual(1);
+  });
+
+  it('scales First Aid range dynamically to effective movement and scales boss HP by party size', () => {
+    const firstAid = getAbilityDef('fighter', 'first_aid')!;
+    expect(getEffectiveAbilityRange(firstAid, { moveRange: 4, buffs: [] })).toBe(4);
+    expect(
+      getEffectiveAbilityRange(firstAid, {
+        moveRange: 4,
+        buffs: [{ id: 'haste', name: 'Haste', sourceId: 's', remainingRounds: 1, moveMod: 2 }],
+      }),
+    ).toBe(6);
+
+    const otherRune = getAbilityDef('fighter', 'shield_crush')!;
+    expect(getEffectiveAbilityRange(otherRune, { moveRange: 6, buffs: [] })).toBe(1);
+
+    expect(getBossPartyScale(1).hpMult).toBeLessThan(getBossPartyScale(2).hpMult);
+    expect(getBossPartyScale(2).aoeMode).toBe('periodic_3');
+    expect(getBossPartyScale(3).hpMult).toBe(1.0);
+    expect(getBossPartyScale(4).hasLegendary).toBe(true);
+    expect(getBossPartyScale(4).maxReinforcements).toBe(1);
+    expect(getBossPartyScale(6).maxReinforcements).toBe(2);
+
+    const room = generateDungeonGraph(30, 'normal', createSeededRng(77), 1).rooms['room_1']!;
+    room.roomType = 'boss';
+    room.monsterIds = ['dread_knight'];
+
+    const soloHero = createStarterCharacter({ id: 'h1', ownerUid: 'u1', name: 'Solo', raceId: 'human', classId: 'fighter' });
+    const fourHeroes = [1, 2, 3, 4].map((n) =>
+      createStarterCharacter({ id: `h${n}`, ownerUid: `u${n}`, name: `H${n}`, raceId: 'human', classId: 'fighter' }),
+    );
+    const soloBoss = Object.values(
+      createCombatState({ room, characters: [soloHero], difficulty: 'normal', isAmbush: false }).units,
+    ).find((u) => u.isBoss)!;
+    const quadBoss = Object.values(
+      createCombatState({ room, characters: fourHeroes, difficulty: 'normal', isAmbush: false }).units,
+    ).find((u) => u.isBoss)!;
+    expect(soloBoss.maxHp).toBeLessThan(quadBoss.maxHp);
   });
 });

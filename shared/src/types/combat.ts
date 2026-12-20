@@ -101,9 +101,14 @@ export interface AttackRollResult {
   targetDefense: number;
   defenseStat: 'AC' | 'Magic Defense';
   hit: boolean;
+  isGlancing?: boolean;
   isCrit: boolean;
   isFumble: boolean;
   damage: number;
+  armorMitigated?: number;
+  mitigationPercent?: number;
+  penetrationBonus?: number;
+  closeQuartersPenalty?: number;
 }
 
 export type CombatVfxKind =
@@ -120,6 +125,8 @@ export interface CombatActionEvent {
   kind: 'defend' | 'move' | 'attack' | 'ability' | 'item' | 'heal' | 'enemy_attack' | 'buff';
   actorId: string;
   targetId?: string;
+  abilityId?: string;
+  runeName?: string;
   from?: TileCoord;
   to?: TileCoord;
   label: string;
@@ -151,5 +158,9 @@ export interface CombatState {
   bloodTapUsedThisTurn: boolean;
   isAmbush: boolean;
   isBossFight: boolean;
+  partySize?: number;
+  heroesActedThisRound?: number;
+  bossLegendaryUsedThisRound?: boolean;
+  bossReinforcementsCalled?: number;
   victorySummary: CombatVictorySummary | null;
 }

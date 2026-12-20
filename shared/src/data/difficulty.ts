@@ -70,3 +70,75 @@ export const DIFFICULTY_CONFIGS: Record<Difficulty, DifficultyConfig> = {
 };
 
 export const DIFFICULTY_LIST: readonly DifficultyConfig[] = Object.values(DIFFICULTY_CONFIGS);
+
+export interface BossPartyScale {
+  hpMult: number;
+  dmgMult: number;
+  aoeMode: 'none' | 'periodic_3' | 'always';
+  startingMinions: number;
+  hasLegendary: boolean;
+  maxReinforcements: number;
+}
+
+/** Scales Boss stats, AoE cadence, starting minions, and 4+ player 2nd actions by party size. */
+export function getBossPartyScale(partySize: number): BossPartyScale {
+  const n = Math.max(1, Math.floor(partySize));
+  if (n <= 1) {
+    return {
+      hpMult: 0.6,
+      dmgMult: 0.78,
+      aoeMode: 'none',
+      startingMinions: 0,
+      hasLegendary: false,
+      maxReinforcements: 0,
+    };
+  }
+  if (n === 2) {
+    return {
+      hpMult: 0.78,
+      dmgMult: 0.88,
+      aoeMode: 'periodic_3',
+      startingMinions: 0,
+      hasLegendary: false,
+      maxReinforcements: 0,
+    };
+  }
+  if (n === 3) {
+    return {
+      hpMult: 1.0,
+      dmgMult: 1.0,
+      aoeMode: 'always',
+      startingMinions: 1,
+      hasLegendary: false,
+      maxReinforcements: 0,
+    };
+  }
+  if (n === 4) {
+    return {
+      hpMult: 1.18,
+      dmgMult: 1.05,
+      aoeMode: 'always',
+      startingMinions: 1,
+      hasLegendary: true,
+      maxReinforcements: 1,
+    };
+  }
+  if (n === 5) {
+    return {
+      hpMult: 1.38,
+      dmgMult: 1.1,
+      aoeMode: 'always',
+      startingMinions: 2,
+      hasLegendary: true,
+      maxReinforcements: 2,
+    };
+  }
+  return {
+    hpMult: 1.55,
+    dmgMult: 1.15,
+    aoeMode: 'always',
+    startingMinions: 2,
+    hasLegendary: true,
+    maxReinforcements: 2,
+  };
+}
