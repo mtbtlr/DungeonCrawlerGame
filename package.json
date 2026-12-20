@@ -1,0 +1,31 @@
+{
+  "name": "dungeon-crawler-game",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @dungeon/shared && npm run build -w @dungeon/web && npm run build -w @dungeon/server",
+    "build:shared": "npm run build -w @dungeon/shared",
+    "build:server": "npm run build -w @dungeon/server",
+    "build:web": "npm run build -w @dungeon/web",
+    "typecheck": "npm run typecheck -w @dungeon/shared && npm run typecheck -w @dungeon/server && npm run typecheck -w @dungeon/web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "dev:server": "npm run dev -w @dungeon/server",
+    "dev:web": "npm run dev -w @dungeon/web"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.21.0",
+    "eslint": "^9.21.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.25.0",
+    "vitest": "^3.0.7"
+  }
+}
