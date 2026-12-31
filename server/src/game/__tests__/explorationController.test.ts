@@ -368,13 +368,22 @@ describe('ExplorationController — 3s +1 React & Rest', () => {
     expect(trapRoom.trap!.triggered).toBe(true);
     expect(f.room.characters['c1']!.currentHp).toBe(1);
 
-    // 3. Story lore monument -> one-time boon, second call rejected
+    // 3. Story lore monument -> opens moral dilemma party vote, resolves once, second call rejected
     f.room.currentRoomId = storyRoom.id;
     f.room.characters['c1']!.currentHp = 5;
     f.room.characters['c1']!.currentMp = 1;
     expect((await ctrlPass.examineLore(f.room, 'u1')).ok).toBe(true);
+    expect(f.room.activeDilemma).not.toBeNull();
+    const healChoice =
+      f.room.activeDilemma!.choices.find((c) => c.effectTag === 'heal' || c.effectTag === 'boon') ??
+      f.room.activeDilemma!.choices[0]!;
+    expect((await ctrlPass.castDilemmaVote(f.room, 'u1', healChoice.id)).ok).toBe(true);
+    expect((await ctrlPass.castDilemmaVote(f.room, 'u2', healChoice.id)).ok).toBe(true);
+    expect((await ctrlPass.castDilemmaVote(f.room, 'u3', healChoice.id)).ok).toBe(true);
     expect(storyRoom.storyDiscovered).toBe(true);
-    expect(f.room.characters['c1']!.currentHp).toBeGreaterThan(5);
+    if (healChoice.effectTag === 'heal' || healChoice.effectTag === 'boon') {
+      expect(f.room.characters['c1']!.currentHp).toBeGreaterThan(5);
+    }
     expect((await ctrlPass.examineLore(f.room, 'u1')).ok).toBe(false);
 
     // 4. Treasure room vault chest -> awards gold to EVERY hero

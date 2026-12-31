@@ -447,6 +447,8 @@ export const PlayView: React.FC = () => {
             initialRace={myChar?.raceId}
             initialClass={myChar?.classId}
             initialPortrait={myChar?.portraitDataUrl}
+            initialLoreTrait={myChar?.loreTrait}
+            initialLoreHook={myChar?.loreHook}
             isSaved={Boolean(myChar)}
             isReady={Boolean(me?.ready)}
             onSave={(data) => {
@@ -505,40 +507,55 @@ export const PlayView: React.FC = () => {
         </div>
       )}
 
-      {!wasKicked && !isLateJoinCreating && snapshot?.status === 'origin' && (
-        <div className="card" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="badge gold" style={{ alignSelf: 'center' }}>
-            {snapshot.dungeonGraph?.title ?? 'LISTEN TO THE TV'}
-          </div>
-          {snapshot.dungeonGraph?.questObjective && (
-            <div className="small" style={{ color: 'var(--blood-bright)', fontWeight: 700 }}>
-              Quest: {snapshot.dungeonGraph.questObjective}
+      {!wasKicked && !isLateJoinCreating && snapshot?.status === 'origin' && (() => {
+        const isPreTownOrigin = !snapshot.dungeonGraph;
+        const nem = snapshot.storyState?.nemesis;
+        return (
+          <div className="card" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="badge gold" style={{ alignSelf: 'center' }}>
+              {isPreTownOrigin ? 'OUR ORIGIN STORY' : snapshot.dungeonGraph!.title}
             </div>
-          )}
-          {snapshot.dungeonGraph?.dungeonLore && (
-            <p className="small muted" style={{ margin: 0 }}>
-              {snapshot.dungeonGraph.dungeonLore}
-            </p>
-          )}
-          <p style={{ margin: 0 }}>{snapshot.originStory}</p>
-          {isHost && (
-            <button
-              className="gold"
-              onClick={() => {
-                socketRef.current?.emit(
-                  'host:begin_exploration',
-                  { roomCode: snapshot.roomCode },
-                  (res) => {
-                    if (!res.ok && res.error) showToast(res.error);
-                  },
-                );
-              }}
-            >
-              Enter the Dungeon
-            </button>
-          )}
-        </div>
-      )}
+            {isPreTownOrigin && nem && (
+              <div className="small" style={{ color: 'var(--blood-bright)', fontWeight: 700 }}>
+                Looming Threat: {nem.name} {nem.title}
+              </div>
+            )}
+            {!isPreTownOrigin && snapshot.dungeonGraph?.questObjective && (
+              <div className="small" style={{ color: 'var(--blood-bright)', fontWeight: 700 }}>
+                Quest: {snapshot.dungeonGraph.questObjective}
+              </div>
+            )}
+            {!isPreTownOrigin && snapshot.dungeonGraph?.dungeonLore && (
+              <p className="small muted" style={{ margin: 0 }}>
+                {snapshot.dungeonGraph.dungeonLore}
+              </p>
+            )}
+            <p style={{ margin: 0, lineHeight: 1.45 }}>{snapshot.originStory}</p>
+            {isPreTownOrigin && (
+              <div className="item-detail-card small" style={{ textAlign: 'left', borderColor: 'var(--gold)' }}>
+                <strong style={{ color: 'var(--gold)' }}>What To Do In Town:</strong>{' '}
+                Buy supplies at the Market, talk to locals in the Tavern for clues &amp; special quests, then pick your first Quest on the Quest Board!
+              </div>
+            )}
+            {isHost && (
+              <button
+                className="gold"
+                onClick={() => {
+                  socketRef.current?.emit(
+                    'host:begin_exploration',
+                    { roomCode: snapshot.roomCode },
+                    (res) => {
+                      if (!res.ok && res.error) showToast(res.error);
+                    },
+                  );
+                }}
+              >
+                {isPreTownOrigin ? 'Enter Town Hub' : 'Enter the Dungeon'}
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {snapshot?.status === 'exploring' && myChar && currentRoom && (
         <ExplorationController
@@ -549,8 +566,21 @@ export const PlayView: React.FC = () => {
           biome={snapshot.dungeonGraph?.biome}
           heroPositions={snapshot.heroPositions}
           voiceState={snapshot.explorationVoice}
+          activeDilemma={snapshot.activeDilemma}
+          storyState={snapshot.storyState}
+          originStory={snapshot.originStory}
           serverTimeOffsetMs={serverOffsetMs}
           ambushPercent={Math.round(DIFFICULTY_CONFIGS[snapshot.difficulty].ambushChance * 100)}
+          onVoteDilemma={(choiceId) => {
+            socketRef.current?.emit(
+              'explore:dilemma_vote',
+              { roomCode: snapshot.roomCode, choiceId },
+              (res) => {
+                if (!res.ok && res.error) showToast(res.error);
+                else showToast('Vote cast!');
+              },
+            );
+          }}
           onExploreMove={(to) => {
             socketRef.current?.emit(
               'explore:move',
@@ -759,6 +789,9 @@ export const PlayView: React.FC = () => {
           partyCharacters={Object.values(snapshot.characters)}
           players={snapshot.players}
           town={snapshot.town}
+          storyState={snapshot.storyState}
+          originStory={snapshot.originStory}
+          serverTimeOffsetMs={serverOffsetMs}
           isHost={isHost}
           isReady={Boolean(me?.ready)}
           hasPendingPerks={myPendingPerkLevels.length > 0}
@@ -820,6 +853,37 @@ export const PlayView: React.FC = () => {
                 else showToast('Equipped!');
               },
             );
+          }}
+          onNpcTalkStart={(npcId) => {
+            socketRef.current?.emit('town:npc_talk_start', { roomCode: snapshot.roomCode, npcId }, (res) => {
+              if (!res.ok && res.error) showToast(res.error);
+            });
+          }}
+          onNpcTalkSubmit={(data) => {
+            socketRef.current?.emit(
+              'town:npc_talk_submit',
+              { roomCode: snapshot.roomCode, ...data },
+              (res) => {
+                if (!res.ok && res.error) showToast(res.error);
+              },
+            );
+          }}
+          onNpcReactStart={() => {
+            socketRef.current?.emit('town:npc_react_start', { roomCode: snapshot.roomCode }, (res) => {
+              if (!res.ok && res.error) showToast(res.error);
+            });
+          }}
+          onNpcReactSubmit={(text) => {
+            socketRef.current?.emit(
+              'town:npc_react_submit',
+              { roomCode: snapshot.roomCode, text },
+              (res) => {
+                if (!res.ok && res.error) showToast(res.error);
+              },
+            );
+          }}
+          onNpcClose={() => {
+            socketRef.current?.emit('town:npc_close', { roomCode: snapshot.roomCode }, () => {});
           }}
         />
       )}

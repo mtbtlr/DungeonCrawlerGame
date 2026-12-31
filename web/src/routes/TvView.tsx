@@ -466,10 +466,12 @@ export const TvView: React.FC = () => {
         <div className="loading-rune-ring" aria-label="Loading dungeon" />
         <div style={{ maxWidth: 640 }}>
           <h2 style={{ margin: '0 0 8px', color: 'var(--gold)', fontSize: '1.8rem' }}>
-            Forging Your Dungeon...
+            {snapshot.originStory ? 'Forging Your Dungeon...' : 'Weaving Your Backstory...'}
           </h2>
           <p className="muted" style={{ margin: 0, fontSize: '1.05rem', lineHeight: 1.5 }}>
-            The AI Dungeon Master is weaving your quest, rooms, traps, and monsters...
+            {snapshot.originStory
+              ? 'The AI Dungeon Master is weaving your quest, rooms, traps, and monsters...'
+              : 'The AI Dungeon Master is crafting your party’s origin story and opening mission...'}
           </p>
         </div>
         {snapshot.players.length > 0 && (
@@ -550,6 +552,81 @@ export const TvView: React.FC = () => {
               </div>
             )}
 
+            {snapshot.storyState?.nemesis && (
+              <div
+                className="card"
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '8px 14px',
+                  borderColor:
+                    snapshot.storyState.nemesis.trailProgress >= snapshot.storyState.nemesis.trailThreshold
+                      ? 'var(--gold)'
+                      : 'var(--blood-bright)',
+                }}
+              >
+                <div>
+                  <strong style={{ color: 'var(--gold)' }}>
+                    Nemesis: {snapshot.storyState.nemesis.name} {snapshot.storyState.nemesis.title}
+                  </strong>
+                  <div className="small muted">{snapshot.storyState.nemesis.scheme}</div>
+                </div>
+                <span
+                  className={`badge ${
+                    snapshot.storyState.nemesis.trailProgress >= snapshot.storyState.nemesis.trailThreshold
+                      ? 'gold'
+                      : 'danger'
+                  }`}
+                >
+                  {snapshot.storyState.nemesis.trailProgress >= snapshot.storyState.nemesis.trailThreshold
+                    ? 'SHOWDOWN READY!'
+                    : `Trail ${snapshot.storyState.nemesis.trailProgress}/${snapshot.storyState.nemesis.trailThreshold}`}
+                </span>
+              </div>
+            )}
+
+            {snapshot.town.activeDialogue && snapshot.town.activeDialogue.phase !== 'idle' && (
+              <div className="card" style={{ borderColor: 'var(--gold)', background: 'rgba(200, 17, 36, 0.14)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ color: 'var(--gold)', fontSize: '1.05rem' }}>
+                    {snapshot.town.activeDialogue.npcName} ({snapshot.town.activeDialogue.npcRole})
+                  </strong>
+                  <span className="badge gold">
+                    {snapshot.town.activeDialogue.phase === 'react_window'
+                      ? `+1 REACT: ${Math.max(
+                          0,
+                          ((snapshot.town.activeDialogue.windowExpiresAt ?? 0) - (nowMs + serverOffsetMs)) / 1000,
+                        ).toFixed(1)}s`
+                      : snapshot.town.activeDialogue.phase.toUpperCase()}
+                  </span>
+                </div>
+                {snapshot.town.activeDialogue.lead?.text && (
+                  <p className="small muted" style={{ margin: '6px 0 0' }}>
+                    <strong>{snapshot.town.activeDialogue.lead.characterName}:</strong>{' '}
+                    &ldquo;{snapshot.town.activeDialogue.lead.text}&rdquo;
+                  </p>
+                )}
+                {snapshot.town.activeDialogue.reactor?.text && (
+                  <p className="small muted" style={{ margin: '4px 0 0' }}>
+                    <strong>{snapshot.town.activeDialogue.reactor.characterName} (React):</strong>{' '}
+                    &ldquo;{snapshot.town.activeDialogue.reactor.text}&rdquo;
+                  </p>
+                )}
+                {snapshot.town.activeDialogue.lastReply && (
+                  <p style={{ margin: '8px 0 0', lineHeight: 1.45 }}>
+                    &ldquo;{snapshot.town.activeDialogue.lastReply}&rdquo;
+                  </p>
+                )}
+                {snapshot.town.activeDialogue.outcomeSummary && (
+                  <div className="badge gold" style={{ marginTop: 8 }}>
+                    {snapshot.town.activeDialogue.outcomeSummary}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
               {snapshot.town.quests.map((q) => {
                 const selected = snapshot.town?.selectedQuestId === q.id;
@@ -558,15 +635,34 @@ export const TvView: React.FC = () => {
                     key={q.id}
                     className="card"
                     style={{
-                      borderColor: selected ? 'var(--gold)' : 'var(--border)',
+                      borderColor: q.isNemesisShowdown
+                        ? 'var(--gold)'
+                        : selected
+                          ? 'var(--gold)'
+                          : 'var(--border)',
+                      borderWidth: q.isNemesisShowdown ? 2 : 1,
                       background: selected ? 'rgba(200, 17, 36, 0.14)' : 'var(--panel)',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <strong>{q.title}</strong>
-                      <span className={`badge ${selected ? 'gold' : ''}`}>{q.biome}</span>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {q.isNemesisShowdown && <span className="badge gold">NEMESIS SHOWDOWN</span>}
+                        {q.isSpecial && !q.isNemesisShowdown && <span className="badge danger">SPECIAL</span>}
+                        <span className={`badge ${selected ? 'gold' : ''}`}>{q.biome}</span>
+                      </div>
                     </div>
                     <p className="small muted" style={{ margin: '6px 0 0' }}>{q.hook}</p>
+                    {q.uniqueReward && (
+                      <div className="small" style={{ marginTop: 6, color: 'var(--gold)' }}>
+                        Unique Relic: <strong>{q.uniqueReward.name}</strong>
+                      </div>
+                    )}
+                    {q.clues && q.clues.length > 0 && (
+                      <div className="small" style={{ marginTop: 4, color: '#9ee8ff' }}>
+                        Clue: {q.clues[0]}
+                      </div>
+                    )}
                     <div className="small" style={{ marginTop: 6, color: 'var(--blood-bright)' }}>
                       {q.bossTeaser}
                     </div>
@@ -655,9 +751,9 @@ export const TvView: React.FC = () => {
           </strong>
           <span className="muted">|</span>
           <strong style={{ color: 'var(--gold)', fontSize: '1.02rem' }}>
-            {snapshot.dungeonGraph?.title ?? 'Dungeon'}
+            {snapshot.dungeonGraph?.title ?? 'The Crimson Hearth'}
           </strong>
-          <span className="badge">{currentRoom?.name ?? 'Dungeon'}</span>
+          <span className="badge">{currentRoom?.name ?? 'PROLOGUE'}</span>
           <span className="badge gold">
             {snapshot.status === 'combat'
               ? `COMBAT • RD ${snapshot.combat?.round ?? 1}`
@@ -690,6 +786,71 @@ export const TvView: React.FC = () => {
 
       <div className="tv-main">
         <div className="tv-canvas-wrap" style={{ flexDirection: 'column', gap: 6, padding: 6 }}>
+          {snapshot.storyState?.nemesis && !snapshot.isTownBrawl && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                width: '100%',
+                maxWidth: 960,
+                padding: '4px 12px',
+                borderRadius: 8,
+                background: 'rgba(18, 10, 22, 0.8)',
+                border: '1px solid rgba(245, 193, 86, 0.3)',
+                fontSize: '0.78rem',
+              }}
+            >
+              <span>
+                <strong style={{ color: 'var(--gold)' }}>
+                  {snapshot.storyState.nemesis.name} {snapshot.storyState.nemesis.title}
+                </strong>
+                {snapshot.dungeonGraph?.questObjective ? ` — ${snapshot.dungeonGraph.questObjective}` : ''}
+              </span>
+              <span
+                className={`badge ${
+                  snapshot.storyState.nemesis.trailProgress >= snapshot.storyState.nemesis.trailThreshold
+                    ? 'gold'
+                    : 'danger'
+                }`}
+              >
+                {snapshot.storyState.nemesis.trailProgress >= snapshot.storyState.nemesis.trailThreshold
+                  ? 'SHOWDOWN READY'
+                  : `Trail ${snapshot.storyState.nemesis.trailProgress}/${snapshot.storyState.nemesis.trailThreshold}`}
+              </span>
+            </div>
+          )}
+
+          {snapshot.activeDilemma && (
+            <div className="modal-backdrop" style={{ position: 'absolute' }}>
+              <div className="modal-card" style={{ maxWidth: 680, gap: 12, borderColor: 'var(--gold)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span className="badge gold">MORAL DILEMMA — VOTE ON YOUR PHONES</span>
+                  <span className="badge danger">
+                    {Math.max(0, (snapshot.activeDilemma.expiresAt - (nowMs + serverOffsetMs)) / 1000).toFixed(0)}s
+                  </span>
+                </div>
+                <h2 style={{ margin: 0, color: 'var(--gold)' }}>{snapshot.activeDilemma.title}</h2>
+                <p style={{ margin: 0, lineHeight: 1.45 }}>{snapshot.activeDilemma.prompt}</p>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+                  {snapshot.activeDilemma.choices.map((ch) => {
+                    const votes = Object.values(snapshot.activeDilemma!.votes).filter((v) => v === ch.id).length;
+                    return (
+                      <div key={ch.id} className="card" style={{ borderColor: votes > 0 ? 'var(--gold)' : 'var(--border)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <strong>{ch.label}</strong>
+                          <span className="badge gold">{votes}</span>
+                        </div>
+                        <div className="small muted" style={{ marginTop: 4 }}>{ch.summary}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
           {snapshot.combat && (
             <div
               style={{
@@ -754,8 +915,13 @@ export const TvView: React.FC = () => {
             <div className="modal-backdrop" style={{ position: 'absolute' }}>
               <div className="modal-card" style={{ maxWidth: 680, textAlign: 'center', gap: 14 }}>
                 <div className="badge gold" style={{ alignSelf: 'center' }}>
-                  {snapshot.dungeonGraph?.title ?? 'THE CHRONICLE'}
+                  {snapshot.dungeonGraph?.title ?? 'THE CHRONICLE BEGINS'}
                 </div>
+                {!snapshot.dungeonGraph && snapshot.storyState?.nemesis && (
+                  <div style={{ fontWeight: 800, color: 'var(--blood-bright)', fontSize: '1.05rem' }}>
+                    LOOMING THREAT: {snapshot.storyState.nemesis.name} {snapshot.storyState.nemesis.title} — {snapshot.storyState.nemesis.motive}
+                  </div>
+                )}
                 {snapshot.dungeonGraph?.questObjective && (
                   <div style={{ fontWeight: 800, color: 'var(--blood-bright)', fontSize: '1.05rem' }}>
                     QUEST: {snapshot.dungeonGraph.questObjective}
@@ -769,7 +935,16 @@ export const TvView: React.FC = () => {
                 <p style={{ fontSize: '1.15rem', lineHeight: 1.5, margin: 0 }}>
                   {snapshot.originStory}
                 </p>
-                <div className="small muted">Host can tap &quot;Enter the Dungeon&quot; on their phone when ready.</div>
+                {!snapshot.dungeonGraph && (
+                  <div className="small" style={{ color: 'var(--gold)', fontWeight: 700 }}>
+                    Next: Stock up at the Market, question Tavern locals for clues &amp; contracts, and choose your first Quest!
+                  </div>
+                )}
+                <div className="small muted">
+                  {snapshot.dungeonGraph
+                    ? 'Host can tap "Enter the Dungeon" on their phone when ready.'
+                    : 'Host can tap "Enter Town Hub" on their phone when ready.'}
+                </div>
               </div>
             </div>
           )}

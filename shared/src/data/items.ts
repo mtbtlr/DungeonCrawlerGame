@@ -5,8 +5,10 @@ import type {
   ItemStack,
 } from '../types/schema.js';
 import type { Rng } from '../engine/rng.js';
+import { UNIQUE_RELIC_EQUIPMENT_DEFS } from './lore.js';
 
 export const EQUIPMENT_DEFS: Record<string, EquipmentItemDef> = {
+  ...UNIQUE_RELIC_EQUIPMENT_DEFS,
   // Weapons
   iron_sword: {
     id: 'iron_sword',
@@ -868,13 +870,17 @@ export function rollClassMatchedEquipment(
   const rarityRank = { common: 0, uncommon: 1, rare: 2, mythic: 3 };
   let pool = Object.values(EQUIPMENT_DEFS).filter(
     (item) =>
+      !item.unique &&
       item.tier === tier &&
       isEquipmentEligibleForClass(item, classId) &&
       rarityRank[item.rarity] >= rarityRank[minRarity],
   );
   if (pool.length === 0) {
     pool = Object.values(EQUIPMENT_DEFS).filter(
-      (item) => item.tier <= tier && isEquipmentEligibleForClass(item, classId),
+      (item) =>
+        !item.unique &&
+        item.tier <= tier &&
+        isEquipmentEligibleForClass(item, classId),
     );
   }
   if (pool.length === 0) return null;

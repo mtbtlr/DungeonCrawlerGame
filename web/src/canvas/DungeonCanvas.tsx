@@ -3,7 +3,7 @@ import {
   manhattanDistance,
   MONSTER_DEFS,
   tileKey,
-  type BiomeId,
+  type ArenaBiomeId,
   type CharacterDoc,
   type CombatActionEvent,
   type CombatState,
@@ -46,7 +46,7 @@ export interface ActiveActionAnim {
 export interface DungeonCanvasProps {
   mode: 'tv' | 'phone';
   room: DungeonRoom;
-  biome?: BiomeId;
+  biome?: ArenaBiomeId;
   characters: Record<string, CharacterDoc>;
   combat: CombatState | null;
   heroPositions?: Record<string, TileCoord>;
@@ -81,7 +81,7 @@ export const DungeonCanvas: React.FC<DungeonCanvasProps> = ({
   height,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const particlesRef = useRef<{ biomeId: BiomeId; list: AmbientParticle[] } | null>(null);
+  const particlesRef = useRef<{ biomeId: ArenaBiomeId; list: AmbientParticle[] } | null>(null);
   const palette = getBiomePalette(biome);
   const gridWidth = combat?.width ?? room.width;
   const gridHeight = combat?.height ?? room.height;

@@ -1,0 +1,26 @@
+# Local development CPU override (no NVIDIA GPU required).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
+  kokoro-tts:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
+    environment:
+      USE_GPU: "false"
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
+  whisper-stt:
+    image: fedirz/faster-whisper-server:latest-cpu
+    deploy:
+      resources:
+        reservations:
+          devices: []

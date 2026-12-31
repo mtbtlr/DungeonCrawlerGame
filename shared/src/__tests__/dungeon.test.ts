@@ -3,6 +3,7 @@ import {
   BiomeIdSchema,
   COUCH_REACTIONS,
   createSeededRng,
+  createTavernBrawlRoom,
   findShortestRoomPath,
   generateDungeonGraph,
   getBossMonsterIdsForTier,
@@ -182,5 +183,43 @@ describe('Dungeon Graph Generator & Pacing', () => {
 
     const party5 = generateDungeonGraph(30, 'normal', createSeededRng(508), 5);
     expect(party5.rooms[party5.bossRoomId]!.monsterIds).toHaveLength(3); // boss + 2 minions
+  });
+
+  it('builds a compact 14x10 tavern brawl arena with cover and tier-scaled non-boss enemies', () => {
+    const graph = createTavernBrawlRoom(2, 4, createSeededRng(777), 'Chairs fly across the hearth!');
+    expect(graph.biome).toBe('tavern_brawl');
+    const room = graph.rooms[graph.startRoomId]!;
+    expect(room.width).toBe(14);
+    expect(room.height).toBe(10);
+    expect(room.props.some((p) => p.kind === 'table')).toBe(true);
+    expect(room.props.some((p) => p.kind === 'barrel')).toBe(true);
+    expect(room.monsterIds.length).toBeGreaterThanOrEqual(2);
+    expect(room.monsterIds.length).toBeLessThanOrEqual(4);
+    for (const mid of room.monsterIds) {
+      expect(MONSTER_DEFS[mid]?.tier).toBe(2);
+      expect(MONSTER_DEFS[mid]?.isBoss).not.toBe(true);
+    }
+
+    const blocked = new Set(room.obstacles.map((o) => `${o.x},${o.y}`));
+    const seen = new Set<string>();
+    for (const s of [...room.heroSpawns, ...room.enemySpawns]) {
+      const k = `${s.x},${s.y}`;
+      expect(blocked.has(k)).toBe(false);
+      expect(seen.has(k)).toBe(false);
+      seen.add(k);
+    }
+
+    const solo = createTavernBrawlRoom(1, 1, createSeededRng(778), 'Solo scuffle');
+    expect(solo.rooms[solo.startRoomId]!.monsterIds).toHaveLength(2);
+  });
+
+  it('attaches fallback moral dilemmas to story rooms in generated dungeons', () => {
+    const graph = generateDungeonGraph(120, 'normal', createSeededRng(808), 3);
+    const storyRooms = Object.values(graph.rooms).filter((r) => r.roomType === 'story');
+    expect(storyRooms.length).toBeGreaterThan(0);
+    for (const sr of storyRooms) {
+      expect(sr.dilemma).toBeDefined();
+      expect(sr.dilemma!.choices.length).toBeGreaterThanOrEqual(2);
+    }
   });
 });

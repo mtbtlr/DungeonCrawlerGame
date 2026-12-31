@@ -3,6 +3,7 @@ import {
   buildFallbackOriginStory,
   buildFallbackPortraitSvg,
   buildFallbackRecap,
+  buildFallbackTownNpcResponse,
   type AiDmProvider,
   type DungeonBlueprintInput,
   type DungeonBlueprintResult,
@@ -11,6 +12,8 @@ import {
   type PortraitInput,
   type PortraitResult,
   type RecapInput,
+  type TownNpcPromptInput,
+  type TownNpcResponse,
   type TtsAudioResult,
 } from './aiDmProvider.js';
 
@@ -190,6 +193,10 @@ export class MockAiDmProvider implements AiDmProvider {
       narration: `${input.lead.characterName} acts inside ${input.room.name}: "${input.lead.text}". The crypt settles around the party.${steering}`,
       effects: [],
     };
+  }
+
+  async resolveTownNpc(input: TownNpcPromptInput): Promise<TownNpcResponse> {
+    return buildFallbackTownNpcResponse(input);
   }
 
   async transcribeAudio(_audioBase64: string, _mimeType: string): Promise<string> {

@@ -1,0 +1,34 @@
+:8090 {
+	# Unauthenticated health probe for Cloud Run / VPC checks.
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# Enforce Bearer token authentication for all AI routes when AI_NODE_API_KEY is configured.
+	@has_key expression `"{$AI_NODE_API_KEY}" != ""`
+	@unauthorized {
+		expression `"{$AI_NODE_API_KEY}" != ""`
+		not header Authorization "Bearer {$AI_NODE_API_KEY}"
+	}
+	handle @unauthorized {
+		respond "Unauthorized" 401
+	}
+
+	handle_path /llm/* {
+		reverse_proxy ollama:11434 {
+			flush_interval -1
+		}
+	}
+
+	handle_path /tts/* {
+		reverse_proxy kokoro-tts:8880
+	}
+
+	handle_path /stt/* {
+		reverse_proxy whisper-stt:8000
+	}
+
+	handle {
+		respond "Not Found" 404
+	}
+}

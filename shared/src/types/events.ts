@@ -1,16 +1,21 @@
 import type {
+  ActiveDilemma,
+  CampaignStoryState,
   CharacterDoc,
   ClassId,
   Difficulty,
   DungeonGraph,
   EquipmentSlot,
+  HeroTraitId,
   LogEntry,
+  PartyBondId,
   PausedSessionSummary,
   RaceId,
   SavedPartySummary,
   SessionDurationMinutes,
   SessionStatus,
   TileCoord,
+  TownNpcAttitude,
   TownState,
 } from './schema.js';
 import type {
@@ -57,6 +62,11 @@ export interface RoomSnapshot {
   originStory: string | null;
   recapText: string | null;
   campaignLog: string[];
+  storyState?: CampaignStoryState | null;
+  activeDilemma?: ActiveDilemma | null;
+  isTownBrawl?: boolean;
+  partyBond?: PartyBondId | null;
+  partyHook?: string | null;
   players: LobbyPlayer[];
   characters: Record<string, CharacterDoc>;
   dungeonGraph: DungeonGraph | null;
@@ -126,6 +136,8 @@ export interface ClientToServerEvents {
       difficulty: Difficulty;
       durationMinutes: SessionDurationMinutes;
       partyName?: string;
+      partyBond?: PartyBondId;
+      partyHook?: string;
     },
     cb: (res: ActionAck) => void,
   ) => void;
@@ -166,6 +178,8 @@ export interface ClientToServerEvents {
       classId: ClassId;
       appearance?: string;
       portraitDataUrl?: string;
+      loreTrait?: HeroTraitId;
+      loreHook?: string;
     },
     cb: (res: ActionAck & { character?: CharacterDoc }) => void,
   ) => void;
@@ -214,6 +228,32 @@ export interface ClientToServerEvents {
     cb: (res: ActionAck) => void,
   ) => void;
   'town:embark': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
+  'town:npc_talk_start': (
+    data: { roomCode: string; npcId: string },
+    cb: (res: ActionAck) => void,
+  ) => void;
+  'town:npc_talk_submit': (
+    data: {
+      roomCode: string;
+      npcId: string;
+      text?: string;
+      attitude?: TownNpcAttitude;
+      audioBase64?: string;
+      mimeType?: string;
+    },
+    cb: (res: ActionAck & { transcript?: string }) => void,
+  ) => void;
+  'town:npc_react_start': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
+  'town:npc_react_submit': (
+    data: {
+      roomCode: string;
+      text?: string;
+      audioBase64?: string;
+      mimeType?: string;
+    },
+    cb: (res: ActionAck) => void,
+  ) => void;
+  'town:npc_close': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
 
   'explore:start_voice': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
   'explore:cancel_voice': (data: { roomCode: string }) => void;
@@ -249,6 +289,10 @@ export interface ClientToServerEvents {
   ) => void;
   'explore:disarm_trap': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
   'explore:examine_lore': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
+  'explore:dilemma_vote': (
+    data: { roomCode: string; choiceId: string },
+    cb: (res: ActionAck) => void,
+  ) => void;
   'explore:react': (data: { roomCode: string }, cb: (res: ActionAck) => void) => void;
   'explore:submit_react_voice': (
     data: { roomCode: string; audioBase64: string; mimeType: string },

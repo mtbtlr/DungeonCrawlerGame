@@ -179,9 +179,12 @@ describe('TownController', () => {
     const chosenQuest = town.quests[1]!;
     expect(chosenQuest.biomeId).toBeTruthy();
     expect(launchFn).toHaveBeenCalledWith(
-      chosenQuest.title,
-      chosenQuest.hook,
-      chosenQuest.biomeId,
+      expect.objectContaining({
+        id: chosenQuest.id,
+        title: chosenQuest.title,
+        hook: chosenQuest.hook,
+        biomeId: chosenQuest.biomeId,
+      }),
     );
   });
 });

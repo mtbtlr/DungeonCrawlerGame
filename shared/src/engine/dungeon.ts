@@ -1,7 +1,9 @@
 import { getBossPartyScale } from '../data/difficulty.js';
+import { STORY_DILEMMA_TEMPLATES } from '../data/lore.js';
 import {
   getBossMonsterIdsForTier,
   getStandardMonsterIdsForTier,
+  MONSTER_DEFS,
 } from '../data/monsters.js';
 import type {
   BiomeId,
@@ -12,6 +14,7 @@ import type {
   DungeonProp,
   DungeonRoom,
   DungeonRoomType,
+  RoomDilemma,
   RoomTrap,
   SessionDurationMinutes,
   TileCoord,
@@ -514,6 +517,7 @@ export function generateDungeonGraph(
     let trap: RoomTrap | undefined;
     let storyBeat: string | undefined;
     let storyDiscovered: boolean | undefined;
+    let dilemma: RoomDilemma | undefined;
 
     if (roomType === 'treasure') {
       props.push({
@@ -547,6 +551,13 @@ export function generateDungeonGraph(
     } else if (roomType === 'story') {
       storyBeat = STORY_BEATS[rng.int(0, STORY_BEATS.length - 1)]!;
       storyDiscovered = false;
+      const dTmpl = STORY_DILEMMA_TEMPLATES[rng.int(0, STORY_DILEMMA_TEMPLATES.length - 1)]!;
+      dilemma = {
+        id: `${id}_${dTmpl.id}`,
+        title: dTmpl.title,
+        prompt: dTmpl.prompt,
+        choices: dTmpl.choices.map((c) => ({ ...c })),
+      };
       props.push({
         id: `${id}_lore_monument`,
         kind: 'statue',
@@ -621,6 +632,7 @@ export function generateDungeonGraph(
       looted: false,
       ...(trap ? { trap } : {}),
       ...(storyBeat ? { storyBeat, storyDiscovered } : {}),
+      ...(dilemma ? { dilemma } : {}),
       description,
     };
   });
@@ -679,4 +691,127 @@ export function shouldSteerToBoss(
 ): boolean {
   if (targetDurationMinutes <= 0) return false;
   return elapsedSeconds >= targetDurationMinutes * 60 * 0.8;
+}
+
+/**
+ * Builds a compact 14x10 warm timber-and-lantern Tavern / Alleyway brawl arena.
+ * Scales 2-4 non-boss thugs/brawlers to the party size and tier.
+ */
+export function createTavernBrawlRoom(
+  tier: 1 | 2 | 3 | 4,
+  partySize: number,
+  rng: Rng,
+  reason = 'Tempers flare over spilled ale and loose tongues!',
+): DungeonGraph {
+  const width = 14;
+  const height = 10;
+  const obstacles: TileCoord[] = [];
+  const props: DungeonProp[] = [
+    {
+      id: 'tavern_lantern_nw',
+      kind: 'torch',
+      label: 'Warm Hearth Lantern',
+      x: 3,
+      y: 1,
+      interacted: false,
+    },
+    {
+      id: 'tavern_lantern_ne',
+      kind: 'torch',
+      label: 'Brass Wall Lantern',
+      x: 10,
+      y: 1,
+      interacted: false,
+    },
+  ];
+
+  // Outer perimeter walls
+  for (let x = 0; x < width; x++) {
+    obstacles.push({ x, y: 0 }, { x, y: height - 1 });
+  }
+  for (let y = 1; y < height - 1; y++) {
+    obstacles.push({ x: 0, y }, { x: width - 1, y });
+  }
+
+  // Interior tables and barrels as tactical cover
+  const coverTiles: Array<{ x: number; y: number; kind: 'table' | 'barrel'; label: string }> = [
+    { x: 5, y: 3, kind: 'table', label: 'Oak Table' },
+    { x: 5, y: 6, kind: 'table', label: 'Splintered Table' },
+    { x: 8, y: 4, kind: 'table', label: 'Round Ale Table' },
+    { x: 7, y: 7, kind: 'barrel', label: 'Ale Barrel' },
+    { x: 11, y: 2, kind: 'barrel', label: 'Stacked Cask' },
+  ];
+  coverTiles.forEach((c, idx) => {
+    obstacles.push({ x: c.x, y: c.y });
+    props.push({
+      id: `tavern_cover_${idx}`,
+      kind: c.kind,
+      label: c.label,
+      x: c.x,
+      y: c.y,
+      interacted: false,
+    });
+  });
+
+  const heroSpawns: TileCoord[] = [
+    { x: 2, y: 4 },
+    { x: 2, y: 5 },
+    { x: 3, y: 3 },
+    { x: 3, y: 6 },
+    { x: 2, y: 2 },
+    { x: 2, y: 7 },
+  ];
+
+  const enemySpawns: TileCoord[] = [
+    { x: 10, y: 4 },
+    { x: 10, y: 5 },
+    { x: 9, y: 3 },
+    { x: 11, y: 6 },
+  ];
+
+  const standardIds = getStandardMonsterIdsForTier(tier).filter(
+    (id) => !MONSTER_DEFS[id]?.isBoss && MONSTER_DEFS[id]?.archetype !== 'caster',
+  );
+  const pool = standardIds.length > 0 ? standardIds : getStandardMonsterIdsForTier(tier);
+  const enemyCount = Math.max(2, Math.min(4, partySize <= 1 ? 2 : partySize <= 3 ? 3 : 4));
+  const monsterIds: string[] = [];
+  for (let i = 0; i < enemyCount; i++) {
+    monsterIds.push(pool[rng.int(0, pool.length - 1)]!);
+  }
+
+  const roomId = 'tavern_brawl_1';
+  const room: DungeonRoom = {
+    id: roomId,
+    name: 'The Crimson Hearth — Brawl!',
+    index: 0,
+    roomType: 'combat',
+    gridX: 0,
+    gridY: 0,
+    width,
+    height,
+    obstacles,
+    props,
+    doors: [],
+    heroSpawns,
+    enemySpawns,
+    monsterIds,
+    cleared: false,
+    visited: true,
+    inspected: true,
+    looted: true,
+    description: reason,
+  };
+
+  return {
+    id: `tavern_brawl_${Date.now()}`,
+    title: 'Tavern Brawl',
+    biome: 'tavern_brawl',
+    storyline: reason,
+    targetDurationMinutes: 30,
+    difficulty: 'normal',
+    rooms: { [roomId]: room },
+    roomOrder: [roomId],
+    startRoomId: roomId,
+    bossRoomId: roomId,
+  };
 }

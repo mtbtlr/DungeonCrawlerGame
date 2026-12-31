@@ -9,7 +9,7 @@ import {
   getValidDashTargets,
   getValidEnemyTargets,
   isRangedThreatened,
-  type BiomeId,
+  type ArenaBiomeId,
   type CharacterDoc,
   type CombatState,
   type DungeonRoom,
@@ -22,7 +22,7 @@ import { RuneBonusChips, RuneGlyphIcon } from './RuneGlyph.js';
 interface CombatControllerProps {
   character: CharacterDoc;
   room: DungeonRoom;
-  biome?: BiomeId;
+  biome?: ArenaBiomeId;
   combat: CombatState;
   characters: Record<string, CharacterDoc>;
   needsPerkChoice: boolean;

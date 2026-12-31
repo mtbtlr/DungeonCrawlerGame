@@ -1,4 +1,5 @@
 import type {
+  ActiveDilemma,
   CharacterDoc,
   CombatActionEvent,
   CombatState,
@@ -10,6 +11,7 @@ import type {
   LobbyPlayer,
   LogEntry,
   PartyDoc,
+  QuestOffer,
   RoomSnapshot,
   SessionDurationMinutes,
   SessionStatus,
@@ -48,12 +50,17 @@ export interface ActiveRoom {
   explorationVoice: ExplorationVoiceState;
   combat: CombatState | null;
   town: TownState | null;
+  activeDilemma: ActiveDilemma | null;
+  isTownBrawl: boolean;
+  activeQuest: QuestOffer | null;
   logEntries: LogEntry[];
   pendingPerkCharacterIds: Set<string>;
   pendingPerkLevels: Record<string, number[]>;
   // Transient server timers (cleared on cleanup / phase transition)
   voiceTimer: ReturnType<typeof setTimeout> | null;
   originTimer: ReturnType<typeof setTimeout> | null;
+  dilemmaTimer: ReturnType<typeof setTimeout> | null;
+  townDialogueTimer: ReturnType<typeof setTimeout> | null;
 }
 
 export function createIdleVoiceState(): ExplorationVoiceState {
@@ -102,6 +109,11 @@ export function buildRoomSnapshot(room: ActiveRoom, nowMs = Date.now()): RoomSna
     originStory: room.originStory,
     recapText: room.recapText,
     campaignLog: room.party?.campaignLog ? [...room.party.campaignLog] : [],
+    storyState: room.party?.storyState ? structuredClone(room.party.storyState) : null,
+    activeDilemma: room.activeDilemma ? structuredClone(room.activeDilemma) : null,
+    isTownBrawl: room.isTownBrawl,
+    partyBond: room.party?.partyBond ?? null,
+    partyHook: room.party?.partyHook ?? null,
     players: Array.from(room.players.values()).map((p) => ({ ...p })),
     characters: structuredClone(room.characters),
     dungeonGraph: room.dungeonGraph ? structuredClone(room.dungeonGraph) : null,

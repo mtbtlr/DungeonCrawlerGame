@@ -27,7 +27,13 @@ export async function createApp(deps: CreateAppDeps) {
   const fastify = Fastify({ logger: false });
   await fastify.register(fastifyCors, { origin: true });
 
-  fastify.get('/health', async () => ({ status: 'ok', service: 'runemasters' }));
+  fastify.get('/health', async () => {
+    const base = { status: 'ok', service: 'runemasters' };
+    if (deps.ai.getHealthInfo) {
+      return { ...base, ai: await deps.ai.getHealthInfo() };
+    }
+    return base;
+  });
 
   const webDist = deps.webDistPath ?? defaultWebDist;
   if (fs.existsSync(webDist)) {

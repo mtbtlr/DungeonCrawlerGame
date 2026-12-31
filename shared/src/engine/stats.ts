@@ -12,7 +12,13 @@ import {
   isEquipmentEligibleForClass,
   STARTER_CONSUMABLES,
 } from '../data/items.js';
-import type { CharacterDoc, ClassId, RaceId, StatModifiers } from '../types/schema.js';
+import type {
+  CharacterDoc,
+  ClassId,
+  HeroTraitId,
+  RaceId,
+  StatModifiers,
+} from '../types/schema.js';
 
 export interface EffectiveStats {
   maxHp: number;
@@ -106,6 +112,8 @@ export function createStarterCharacter(params: {
   startingGold?: number;
   appearance?: string;
   portraitDataUrl?: string;
+  loreTrait?: HeroTraitId;
+  loreHook?: string;
   createdAt?: string;
 }): CharacterDoc {
   const cls = CLASS_DEFS[params.classId];
@@ -134,6 +142,8 @@ export function createStarterCharacter(params: {
     relentlessUsedInDungeon: false,
     appearance: params.appearance?.trim() || undefined,
     portraitDataUrl: params.portraitDataUrl,
+    loreTrait: params.loreTrait,
+    loreHook: params.loreHook?.trim().slice(0, 120) || undefined,
     createdAt: params.createdAt ?? new Date().toISOString(),
   };
   const stats = computeEffectiveStats(draft);
@@ -151,12 +161,14 @@ export function getStarterGearForClassAndTier(
   const cls = CLASS_DEFS[classId];
   const weapon = Object.values(EQUIPMENT_DEFS).find(
     (item) =>
+      !item.unique &&
       item.slot === 'weapon' &&
       item.tier === tier &&
       isEquipmentEligibleForClass(item, classId),
   );
   const armor = Object.values(EQUIPMENT_DEFS).find(
     (item) =>
+      !item.unique &&
       item.slot === 'armor' &&
       item.tier === tier &&
       isEquipmentEligibleForClass(item, classId),

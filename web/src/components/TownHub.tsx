@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CONSUMABLE_DEFS,
   DIFFICULTY_LIST,
@@ -6,12 +6,16 @@ import {
   getConsumablePrice,
   getEquipmentPrice,
   getSellPrice,
+  TOWN_NPC_ATTITUDES,
+  type CampaignStoryState,
   type CharacterDoc,
   type Difficulty,
   type LobbyPlayer,
   type SessionDurationMinutes,
+  type TownNpcAttitude,
   type TownState,
 } from '@dungeon/shared';
+import { ChronicleDrawer } from './ChronicleDrawer.js';
 import {
   computeEquipStatDiff,
   formatConsumableStats,
@@ -23,6 +27,9 @@ interface TownHubProps {
   partyCharacters: CharacterDoc[];
   players: LobbyPlayer[];
   town: TownState;
+  storyState?: CampaignStoryState | null;
+  originStory?: string | null;
+  serverTimeOffsetMs?: number;
   isHost: boolean;
   isReady: boolean;
   hasPendingPerks: boolean;
@@ -37,6 +44,11 @@ interface TownHubProps {
   onSetReady: (ready: boolean) => void;
   onEmbark: () => void;
   onEquipItem: (equipmentId: string) => void;
+  onNpcTalkStart?: (npcId: string) => void;
+  onNpcTalkSubmit?: (data: { npcId: string; text?: string; attitude?: TownNpcAttitude }) => void;
+  onNpcReactStart?: () => void;
+  onNpcReactSubmit?: (text: string) => void;
+  onNpcClose?: () => void;
 }
 
 const DURATION_CHIPS: Array<{ value: SessionDurationMinutes; label: string }> = [
@@ -52,6 +64,9 @@ export const TownHub: React.FC<TownHubProps> = ({
   partyCharacters,
   players,
   town,
+  storyState,
+  originStory,
+  serverTimeOffsetMs = 0,
   isHost,
   isReady,
   hasPendingPerks,
@@ -62,39 +77,89 @@ export const TownHub: React.FC<TownHubProps> = ({
   onSetReady,
   onEmbark,
   onEquipItem,
+  onNpcTalkStart,
+  onNpcTalkSubmit,
+  onNpcReactStart,
+  onNpcReactSubmit,
+  onNpcClose,
 }) => {
-  const [tab, setTab] = useState<'inn' | 'market' | 'quests'>('inn');
+  const [tab, setTab] = useState<'inn' | 'market' | 'tavern' | 'quests'>('inn');
   const [selectedListing, setSelectedListing] = useState<string | null>(null);
   const [selectedBagKey, setSelectedBagKey] = useState<string | null>(null);
+  const [selectedNpcId, setSelectedNpcId] = useState<string | null>(town.npcs?.[0]?.id ?? null);
+  const [npcText, setNpcText] = useState('');
+  const [reactText, setReactText] = useState('');
+  const [showChronicle, setShowChronicle] = useState(false);
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  useEffect(() => {
+    if (!town.activeDialogue?.windowExpiresAt) return;
+    const id = setInterval(() => setNowMs(Date.now()), 150);
+    return () => clearInterval(id);
+  }, [town.activeDialogue?.windowExpiresAt]);
 
   const marketListings = town.marketByCharacterId[character.id] ?? [];
   const allReady = players.length > 0 && players.every((p) => p.ready && p.characterId);
+  const dlg = town.activeDialogue;
+  const reactSec = dlg?.windowExpiresAt
+    ? Math.max(0, (dlg.windowExpiresAt - (nowMs + serverTimeOffsetMs)) / 1000)
+    : 0;
+  const isDlgLead = dlg?.lead?.characterId === character.id;
+  const isDlgReactor = dlg?.reactorCharacterId === character.id;
+  const canReactNpc =
+    Boolean(dlg) &&
+    dlg!.phase === 'react_window' &&
+    !isDlgLead &&
+    !dlg!.reactorCharacterId;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <strong style={{ color: 'var(--gold)' }}>Town Hub (Tier {town.tier})</strong>
-          <div className="small muted">{character.gold}g available</div>
+      {showChronicle && (
+        <ChronicleDrawer
+          originStory={originStory}
+          storyState={storyState}
+          onClose={() => setShowChronicle(false)}
+        />
+      )}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <strong style={{ color: 'var(--gold)' }}>Town Hub (Tier {town.tier})</strong>
+            <div className="small muted">{character.gold}g available</div>
+          </div>
+          <button
+            type="button"
+            style={{ padding: '5px 10px', fontSize: '0.78rem' }}
+            onClick={() => setShowChronicle(true)}
+          >
+            Journal
+          </button>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
           <button
             className={tab === 'inn' ? 'primary' : ''}
-            style={{ padding: '6px 10px', fontSize: '0.82rem' }}
+            style={{ padding: '6px 6px', fontSize: '0.8rem' }}
             onClick={() => setTab('inn')}
           >
             Inn
           </button>
           <button
             className={tab === 'market' ? 'primary' : ''}
-            style={{ padding: '6px 10px', fontSize: '0.82rem' }}
+            style={{ padding: '6px 6px', fontSize: '0.8rem' }}
             onClick={() => setTab('market')}
           >
             Market
           </button>
           <button
+            className={tab === 'tavern' ? 'primary' : ''}
+            style={{ padding: '6px 6px', fontSize: '0.8rem' }}
+            onClick={() => setTab('tavern')}
+          >
+            Tavern
+          </button>
+          <button
             className={tab === 'quests' ? 'primary' : ''}
-            style={{ padding: '6px 10px', fontSize: '0.82rem' }}
+            style={{ padding: '6px 6px', fontSize: '0.8rem' }}
             onClick={() => setTab('quests')}
           >
             Quests
@@ -292,6 +357,152 @@ export const TownHub: React.FC<TownHubProps> = ({
         </div>
       )}
 
+      {tab === 'tavern' && (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h3 style={{ margin: 0, color: 'var(--gold)' }}>Tavern &amp; Rumors</h3>
+            {town.brawlUsed && <span className="badge">Brawl settled</span>}
+          </div>
+
+          {canReactNpc && onNpcReactStart && (
+            <button className="react-btn" onClick={onNpcReactStart}>
+              REACT TO {dlg?.npcName?.toUpperCase()} ({reactSec.toFixed(1)}s)
+            </button>
+          )}
+
+          {dlg && dlg.phase !== 'idle' && (
+            <div className="item-detail-card" style={{ borderColor: 'var(--gold)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>{dlg.npcName}</strong>
+                <span className="badge">{dlg.npcRole}</span>
+              </div>
+              {dlg.lead?.text && (
+                <div className="small muted">
+                  <strong>{dlg.lead.characterName}:</strong> &ldquo;{dlg.lead.text}&rdquo;
+                </div>
+              )}
+              {dlg.reactor?.text && (
+                <div className="small muted">
+                  <strong>{dlg.reactor.characterName} (React):</strong> &ldquo;{dlg.reactor.text}&rdquo;
+                </div>
+              )}
+              {dlg.phase === 'react_recording' && isDlgReactor && onNpcReactSubmit && (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    placeholder="Type your +1 reaction..."
+                    value={reactText}
+                    onChange={(e) => setReactText(e.target.value)}
+                    maxLength={180}
+                  />
+                  <button
+                    className="gold"
+                    onClick={() => {
+                      onNpcReactSubmit(reactText.trim() || 'I back them up!');
+                      setReactText('');
+                    }}
+                  >
+                    Send
+                  </button>
+                </div>
+              )}
+              {dlg.phase === 'resolving' && (
+                <div className="small muted">Listening for {dlg.npcName}&rsquo;s reply...</div>
+              )}
+              {dlg.phase === 'resolved' && dlg.lastReply && (
+                <>
+                  <div className="small" style={{ lineHeight: 1.45 }}>{dlg.lastReply}</div>
+                  {dlg.outcomeSummary && (
+                    <div className="badge gold" style={{ alignSelf: 'flex-start' }}>
+                      {dlg.outcomeSummary}
+                    </div>
+                  )}
+                  {onNpcClose && (
+                    <button type="button" style={{ alignSelf: 'flex-end', padding: '5px 10px' }} onClick={onNpcClose}>
+                      Close
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {(town.npcs ?? []).length === 0 ? (
+            <p className="small muted" style={{ margin: 0 }}>The tavern is quiet tonight.</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {(town.npcs ?? []).map((npc) => {
+                const isSelected = (selectedNpcId ?? town.npcs?.[0]?.id) === npc.id;
+                const exhausted = npc.exchangesUsed >= npc.maxExchanges;
+                return (
+                  <div
+                    key={npc.id}
+                    className="item-detail-card"
+                    style={{
+                      borderColor: isSelected ? 'var(--gold)' : undefined,
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => setSelectedNpcId(npc.id)}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div>
+                        <strong>{npc.name}</strong>{' '}
+                        <span className="small muted">({npc.role})</span>
+                      </div>
+                      <span className="badge">
+                        {npc.exchangesUsed}/{npc.maxExchanges}
+                      </span>
+                    </div>
+                    <div className="small muted" style={{ marginTop: 4 }}>
+                      {npc.lastReply ?? npc.greeting}
+                    </div>
+                    {isSelected && !exhausted && (!dlg || dlg.phase === 'resolved' || dlg.phase === 'idle') && onNpcTalkSubmit && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                          {TOWN_NPC_ATTITUDES.map((a) => (
+                            <button
+                              key={a.id}
+                              type="button"
+                              className={a.id === 'provoke' ? 'danger' : 'primary'}
+                              style={{ padding: '5px 8px', fontSize: '0.75rem' }}
+                              onClick={() => {
+                                onNpcTalkStart?.(npc.id);
+                                onNpcTalkSubmit({ npcId: npc.id, attitude: a.id });
+                              }}
+                            >
+                              {a.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <input
+                            placeholder={`Say something to ${npc.name}...`}
+                            value={npcText}
+                            onChange={(e) => setNpcText(e.target.value)}
+                            maxLength={200}
+                          />
+                          <button
+                            type="button"
+                            className="gold"
+                            disabled={!npcText.trim()}
+                            onClick={() => {
+                              onNpcTalkStart?.(npc.id);
+                              onNpcTalkSubmit({ npcId: npc.id, text: npcText.trim() });
+                              setNpcText('');
+                            }}
+                          >
+                            Speak
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'quests' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <h3 style={{ margin: 0, color: 'var(--gold)' }}>Quest Board</h3>
@@ -302,14 +513,33 @@ export const TownHub: React.FC<TownHubProps> = ({
                 key={q.id}
                 disabled={!isHost}
                 className={selected ? 'primary' : ''}
-                style={{ textAlign: 'left', padding: '10px 12px' }}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px 12px',
+                  borderColor: q.isNemesisShowdown ? 'var(--gold)' : undefined,
+                  borderWidth: q.isNemesisShowdown ? 2 : undefined,
+                }}
                 onClick={() => onSelectQuest({ questId: q.id })}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <strong>{q.title}</strong>
-                  <span className="badge gold">{q.biome}</span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {q.isNemesisShowdown && <span className="badge gold">NEMESIS SHOWDOWN</span>}
+                    {q.isSpecial && !q.isNemesisShowdown && <span className="badge danger">SPECIAL</span>}
+                    <span className="badge gold">{q.biome}</span>
+                  </div>
                 </div>
                 <div className="small muted" style={{ marginTop: 4 }}>{q.hook}</div>
+                {q.uniqueReward && (
+                  <div className="small" style={{ marginTop: 5, color: 'var(--gold)' }}>
+                    Unique Relic: <strong>{q.uniqueReward.name}</strong> ({q.uniqueReward.slot}, {q.uniqueReward.rarity})
+                  </div>
+                )}
+                {q.clues && q.clues.length > 0 && (
+                  <div className="small" style={{ marginTop: 4, color: '#9ee8ff' }}>
+                    Clue: {q.clues[0]}
+                  </div>
+                )}
               </button>
             );
           })}

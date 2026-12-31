@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
   DIFFICULTY_LIST,
+  PARTY_BONDS,
   type Difficulty,
+  type PartyBondId,
   type PausedSessionSummary,
   type SavedPartySummary,
   type SessionDurationMinutes,
@@ -15,6 +17,8 @@ interface HostSetupProps {
     difficulty: Difficulty;
     durationMinutes: SessionDurationMinutes;
     partyName: string;
+    partyBond?: PartyBondId;
+    partyHook?: string;
   }) => void;
   onResumeSession?: (opts: { sessionId?: string; partyId?: string }) => void;
 }
@@ -37,6 +41,8 @@ export const HostSetup: React.FC<HostSetupProps> = ({
   const [partyName, setPartyName] = useState('Crypt Delvers');
   const [durationMinutes, setDurationMinutes] = useState<SessionDurationMinutes>(30);
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  const [partyBond, setPartyBond] = useState<PartyBondId>('ai_surprise');
+  const [partyHook, setPartyHook] = useState('');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -136,9 +142,42 @@ export const HostSetup: React.FC<HostSetupProps> = ({
           </div>
         </div>
 
+        <div>
+          <span className="small muted">Party Bond / Premise</span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+            {PARTY_BONDS.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                className={partyBond === b.id ? 'primary' : ''}
+                onClick={() => setPartyBond(b.id)}
+                title={b.tagline}
+                style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+          <input
+            style={{ marginTop: 6 }}
+            placeholder="Optional shared premise (1 line)..."
+            value={partyHook}
+            onChange={(e) => setPartyHook(e.target.value)}
+            maxLength={160}
+          />
+        </div>
+
         <button
           className="gold"
-          onClick={() => onConfigure({ difficulty, durationMinutes, partyName })}
+          onClick={() =>
+            onConfigure({
+              difficulty,
+              durationMinutes,
+              partyName,
+              partyBond,
+              partyHook: partyHook.trim() || undefined,
+            })
+          }
         >
           Open Lobby on TV
         </button>

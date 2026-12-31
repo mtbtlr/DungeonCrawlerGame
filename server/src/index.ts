@@ -5,8 +5,7 @@ import { createApp } from './app.js';
 import { InMemoryStore } from './persistence/store.js';
 import { FirestoreStore } from './persistence/firestoreStore.js';
 import { DevAuthVerifier, FirebaseAuthVerifier } from './persistence/auth.js';
-import { MockAiDmProvider } from './ai/mockAiProvider.js';
-import { GeminiAiDmProvider } from './ai/geminiProvider.js';
+import { createAiDmProviderFromEnv } from './ai/providerFactory.js';
 
 function loadRootEnv(): void {
   const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -39,16 +38,19 @@ async function main() {
     process.env.AUTH_MODE === 'firebase'
       ? new FirebaseAuthVerifier()
       : new DevAuthVerifier();
-  const ai =
-    aiMode === 'gemini'
-      ? new GeminiAiDmProvider()
-      : new MockAiDmProvider();
+  const { provider: ai, config: aiConfig, warmup } = createAiDmProviderFromEnv(process.env);
 
   const app = await createApp({ store, auth, ai });
   await app.fastify.listen({ port, host });
   console.log(
-    `[server] RuneForged listening on http://${host}:${port} (store=${process.env.STORE_MODE ?? 'memory'}, auth=${process.env.AUTH_MODE ?? 'dev'}, ai=${aiMode}, geminiKey=${Boolean(process.env.GEMINI_API_KEY)})`,
+    `[server] Rune Masters listening on http://${host}:${port} (store=${process.env.STORE_MODE ?? 'memory'}, auth=${process.env.AUTH_MODE ?? 'dev'}, aiMode=${aiMode}, llm=${aiConfig.llm}, llmFallback=${aiConfig.llmFallback}, tts=${aiConfig.tts}, stt=${aiConfig.stt}, aiNode=${aiConfig.aiNodeConfigured}, geminiKey=${Boolean(process.env.GEMINI_API_KEY)})`,
   );
+  if (warmup) {
+    console.log(
+      `[server] Warming up local LLM (${aiConfig.localLlmModel}, num_ctx=${aiConfig.localLlmNumCtx})...`,
+    );
+    void warmup();
+  }
 }
 
 main().catch((err) => {

@@ -6,7 +6,9 @@ import {
   getUnlockedAbilities,
   isEquipmentEligibleForClass,
   manhattanDistance,
-  type BiomeId,
+  type ActiveDilemma,
+  type ArenaBiomeId,
+  type CampaignStoryState,
   type CharacterDoc,
   type DungeonGraph,
   type DungeonRoom,
@@ -15,6 +17,7 @@ import {
   type TileCoord,
 } from '@dungeon/shared';
 import { DungeonCanvas } from '../canvas/DungeonCanvas.js';
+import { ChronicleDrawer } from './ChronicleDrawer.js';
 import { RuneBonusChips, RuneGlyphIcon } from './RuneGlyph.js';
 import {
   computeEquipStatDiff,
@@ -28,15 +31,19 @@ interface ExplorationControllerProps {
   partyCharacters: CharacterDoc[];
   room: DungeonRoom;
   dungeonGraph?: DungeonGraph | null;
-  biome?: BiomeId;
+  biome?: ArenaBiomeId;
   heroPositions: Record<string, TileCoord>;
   voiceState: ExplorationVoiceState;
+  activeDilemma?: ActiveDilemma | null;
+  storyState?: CampaignStoryState | null;
+  originStory?: string | null;
   serverTimeOffsetMs: number;
   ambushPercent: number;
   onExploreMove: (to: TileCoord) => void;
   onInteractProp: (propId: string) => void;
   onDisarmTrap?: () => void;
   onExamineLore?: () => void;
+  onVoteDilemma?: (choiceId: string) => void;
   onStartCombat: () => void;
   onStartVoice: () => void;
   onCancelVoice: () => void;
@@ -65,12 +72,16 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
   biome,
   heroPositions,
   voiceState,
+  activeDilemma,
+  storyState,
+  originStory,
   serverTimeOffsetMs,
   ambushPercent,
   onExploreMove,
   onInteractProp,
   onDisarmTrap,
   onExamineLore,
+  onVoteDilemma,
   onStartCombat,
   onStartVoice,
   onCancelVoice,
@@ -92,6 +103,7 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
   const [showBag, setShowBag] = useState(false);
   const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
   const [showRunes, setShowRunes] = useState(false);
+  const [showChronicle, setShowChronicle] = useState(false);
   const [runeTargetId, setRuneTargetId] = useState<string>(character.id);
   const [micWarning, setMicWarning] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -195,6 +207,9 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
+            <button onClick={() => setShowChronicle(true)} style={{ padding: '6px 8px', fontSize: '0.82rem' }}>
+              Journal
+            </button>
             <button onClick={() => setShowRunes((v) => !v)} style={{ padding: '6px 10px' }}>
               {showRunes ? 'Hide Runes' : 'Runes'}
             </button>
@@ -203,6 +218,13 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
             </button>
           </div>
         </div>
+        {showChronicle && (
+          <ChronicleDrawer
+            originStory={originStory}
+            storyState={storyState}
+            onClose={() => setShowChronicle(false)}
+          />
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 10 }}>
           <div>
@@ -251,6 +273,40 @@ export const ExplorationController: React.FC<ExplorationControllerProps> = ({
           Walk next to the chest on the map to open it.
         </div>
       ) : null}
+
+      {/* Story Room Moral Dilemma Party Vote */}
+      {activeDilemma && onVoteDilemma && (
+        <div className="card" style={{ borderColor: 'var(--gold)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span className="badge gold">MORAL DILEMMA</span>
+            <span className="small muted">
+              {Math.max(0, (activeDilemma.expiresAt - (nowMs + serverTimeOffsetMs)) / 1000).toFixed(0)}s
+            </span>
+          </div>
+          <h3 style={{ margin: 0, color: 'var(--gold)' }}>{activeDilemma.title}</h3>
+          <p className="small" style={{ margin: 0, lineHeight: 1.45 }}>{activeDilemma.prompt}</p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {activeDilemma.choices.map((ch) => {
+              const votes = Object.values(activeDilemma.votes).filter((v) => v === ch.id).length;
+              const myVote = activeDilemma.votes[character.id] === ch.id;
+              return (
+                <button
+                  key={ch.id}
+                  className={myVote ? 'gold' : 'primary'}
+                  style={{ textAlign: 'left', padding: '9px 10px' }}
+                  onClick={() => onVoteDilemma(ch.id)}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <strong>{ch.label}</strong>
+                    <span className="badge">{votes} {votes === 1 ? 'vote' : 'votes'}</span>
+                  </div>
+                  <div className="small" style={{ opacity: 0.9, marginTop: 2 }}>{ch.summary}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Unified 3-second +1 React button when another player leads */}
       {canClaimReact && (

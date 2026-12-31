@@ -7,14 +7,18 @@ import {
   CONSUMABLE_DEFS,
   COUCH_REACTIONS,
   createCharacterAtLevel,
+  createInitialNemesis,
   createStarterCharacter,
+  createTavernBrawlRoom,
   defaultRng,
   DifficultySchema,
+  ensureStoryState,
   EQUIPMENT_DEFS,
   generateDungeonGraph,
   getAbilityDef,
   getPartyTier,
   isEquipmentEligibleForClass,
+  pickUniqueRelicForTier,
   RaceIdSchema,
   removeItemFromInventory,
   SessionDurationSchema,
@@ -25,12 +29,14 @@ import {
   type Difficulty,
   type LogEntry,
   type PausedSessionSummary,
+  type QuestOffer,
   type Rng,
   type SavedPartySummary,
   type ServerToClientEvents,
   type SessionDurationMinutes,
 } from '@dungeon/shared';
 import type { AiDmProvider } from '../ai/aiDmProvider.js';
+import { buildCompactStorySummary } from '../ai/dmPrompts.js';
 import type { AuthVerifier } from '../persistence/auth.js';
 import type { DataStore } from '../persistence/store.js';
 import { CombatController } from './combatController.js';
@@ -137,8 +143,13 @@ export class RoomManager {
       emitter: this.emitter,
       rng: this.rng,
       actionDelayMs: this.deps.actionDelayMs,
+      onTownBrawlEnd: (room, won) => this.handleTownBrawlEnd(room, won),
     });
-    this.town = new TownController({ emitter: this.emitter });
+    this.town = new TownController({
+      emitter: this.emitter,
+      ai: this.deps.ai,
+      onTriggerTownBrawl: (room, reason) => this.startTownBrawl(room, reason),
+    });
     this.exploration = new ExplorationController({
       ai: this.deps.ai,
       emitter: this.emitter,
@@ -181,11 +192,16 @@ export class RoomManager {
       explorationVoice: createIdleVoiceState(),
       combat: null,
       town: null,
+      activeDilemma: null,
+      isTownBrawl: false,
+      activeQuest: null,
       logEntries: [],
       pendingPerkCharacterIds: new Set(),
       pendingPerkLevels: {},
       voiceTimer: null,
       originTimer: null,
+      dilemmaTimer: null,
+      townDialogueTimer: null,
     };
 
     this.rooms.set(roomCode, room);
@@ -237,37 +253,234 @@ export class RoomManager {
       clearTimeout(room.originTimer);
       room.originTimer = null;
     }
+    if (room.dilemmaTimer) {
+      clearTimeout(room.dilemmaTimer);
+      room.dilemmaTimer = null;
+    }
+    if (room.townDialogueTimer) {
+      clearTimeout(room.townDialogueTimer);
+      room.townDialogueTimer = null;
+    }
+  }
+
+  private async startTownBrawl(room: ActiveRoom, reason: string): Promise<void> {
+    const tier = getPartyTier(getAveragePartyLevel(room.characters));
+    const heroCount = Math.max(1, Object.keys(room.characters).length);
+    const brawlGraph = createTavernBrawlRoom(tier, heroCount, this.rng, reason);
+    room.dungeonGraph = brawlGraph;
+    room.currentRoomId = brawlGraph.startRoomId;
+    room.isTownBrawl = true;
+    if (room.town) {
+      room.town.activeDialogue = null;
+    }
+    this.emitter.appendLog(room, {
+      kind: 'combat',
+      speaker: 'DM',
+      text: `Tables overturn across the Crimson Hearth! ${reason}`,
+    });
+    await this.combat.startCombat(room, { isAmbush: true, reason });
+  }
+
+  private async handleTownBrawlEnd(room: ActiveRoom, won: boolean): Promise<void> {
+    if (!room.party) return;
+    const tier = getPartyTier(getAveragePartyLevel(room.characters));
+    const story = ensureStoryState(room.party, tier);
+    const nowIso = new Date().toISOString();
+    if (won) {
+      const clueText = `Beaten tavern spy confessed: ${story.nemesis.name}'s scouts are hiding a cipher in the nearest vault.`;
+      story.activeClues = [
+        ...story.activeClues.slice(-7),
+        {
+          id: randomUUID(),
+          text: clueText,
+          advancesNemesis: true,
+          source: 'brawl',
+          createdAt: nowIso,
+        },
+      ];
+      story.nemesis.trailProgress = Math.min(
+        story.nemesis.trailThreshold,
+        story.nemesis.trailProgress + 1,
+      );
+      story.chronicle = [
+        ...story.chronicle.slice(-19),
+        {
+          id: randomUUID(),
+          timestamp: nowIso,
+          kind: 'brawl',
+          title: 'Tavern Brawl Won',
+          summary: clueText,
+        },
+      ];
+      // Ensure Nemesis Showdown unlocks immediately on Town Board if threshold reached
+      if (room.town && story.nemesis.trailProgress >= story.nemesis.trailThreshold) {
+        const showdownId = `nemesis_showdown_${story.nemesis.id}`;
+        if (!room.town.quests.some((q) => q.id === showdownId)) {
+          const trophy = pickUniqueRelicForTier(
+            tier,
+            `${story.nemesis.id}:trophy`,
+            story.unlockedRelics,
+          );
+          room.town.quests.unshift({
+            id: showdownId,
+            title: `Showdown: ${story.nemesis.name} ${story.nemesis.title}`,
+            hook: `${story.nemesis.motive} Tracked down!`,
+            biome: story.nemesis.biomeId.replace('_', ' '),
+            biomeId: story.nemesis.biomeId,
+            tier,
+            recommendedDuration: 60,
+            difficulty: room.difficulty,
+            bossTeaser: `End ${story.nemesis.name}'s reign!`,
+            isSpecial: true,
+            isNemesisShowdown: true,
+            uniqueReward: trophy,
+          });
+        }
+      }
+      this.emitter.appendLog(room, {
+        kind: 'narration',
+        speaker: 'DM',
+        text: `Forced clue (+1 Nemesis Trail): ${clueText}`,
+      });
+    } else {
+      story.chronicle = [
+        ...story.chronicle.slice(-19),
+        {
+          id: randomUUID(),
+          timestamp: nowIso,
+          kind: 'brawl',
+          title: 'Tossed from the Tavern',
+          summary: 'Recovered outside at 1 HP — the Innkeeper kept your rooms warm.',
+        },
+      ];
+    }
+  }
+
+  private async launchCampaignOrigin(room: ActiveRoom): Promise<void> {
+    room.status = 'loading';
+    room.dungeonGraph = null;
+    room.currentRoomId = null;
+    room.recapText = null;
+    this.clearRoomTimers(room);
+    this.emitter.broadcastHydrate(room);
+
+    try {
+      const tier = getPartyTier(getAveragePartyLevel(room.characters));
+      const storyState = room.party ? ensureStoryState(room.party, tier) : null;
+      const nem = storyState?.nemesis;
+      const nemesisSummary = nem ? `${nem.name} ${nem.title}: ${nem.scheme}` : undefined;
+      const townMission =
+        'Buy supplies at the Market, question locals in the Tavern for clues and special contracts, then pick your first Quest on the Quest Board.';
+
+      const hasPermanentOrigin = Boolean(room.party?.originStory?.trim());
+      const story =
+        hasPermanentOrigin && room.party
+          ? room.party.originStory
+          : await this.deps.ai.generateOriginStory({
+              partyName: room.party?.name ?? 'Rune Masters',
+              dungeonTitle: 'The Crimson Hearth Town Hub',
+              arrivingAtTown: true,
+              questObjective: townMission,
+              dungeonLore: nem?.motive,
+              partyBond: room.party?.partyBond,
+              partyHook: room.party?.partyHook,
+              nemesisSummary,
+              difficulty: room.difficulty,
+              characters: Object.values(room.characters).map((c) => ({
+                name: c.name,
+                raceId: c.raceId,
+                classId: c.classId,
+                loreTrait: c.loreTrait,
+                loreHook: c.loreHook,
+              })),
+            });
+
+      room.originStory = story;
+      if (room.party) {
+        room.party.originStory = story;
+        room.party.tier = tier;
+        if (storyState && !storyState.chronicle.some((e) => e.kind === 'origin')) {
+          storyState.chronicle = [
+            ...storyState.chronicle.slice(-19),
+            {
+              id: randomUUID(),
+              timestamp: new Date().toISOString(),
+              kind: 'origin',
+              title: `${room.party.name} Formed`,
+              summary: story.slice(0, 220),
+            },
+          ];
+        }
+      }
+
+      room.status = 'origin';
+      this.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: story });
+      await this.exploration.speakNarration(room, story);
+      await this.persistRoom(room);
+      this.emitter.broadcastHydrate(room);
+
+      room.originTimer = setTimeout(() => {
+        if (room.status === 'origin' && !room.dungeonGraph) {
+          void this.town.enterTown(room);
+        }
+      }, this.deps.originDelayMs ?? 25000);
+    } catch (err) {
+      console.error('[roomManager] launchCampaignOrigin failed:', err);
+      await this.town.enterTown(room);
+    }
   }
 
   private async launchDungeon(
     room: ActiveRoom,
-    options?: { questTitle?: string; questHook?: string; questBiome?: BiomeId },
+    options?: {
+      quest?: QuestOffer;
+      questTitle?: string;
+      questHook?: string;
+      questBiome?: BiomeId;
+    },
   ): Promise<{ ok: boolean; error?: string }> {
     room.status = 'loading';
     room.recapText = null;
     room.pausedFromStatus = null;
+    room.activeDilemma = null;
+    room.isTownBrawl = false;
+    room.activeQuest = options?.quest ?? null;
     this.emitter.broadcastHydrate(room);
 
     try {
       const players = Array.from(room.players.values());
       const duration: SessionDurationMinutes = room.targetDurationMinutes;
       const tier = getPartyTier(getAveragePartyLevel(room.characters));
+      const storyState = room.party ? ensureStoryState(room.party, tier) : null;
+      const selectedQuest = options?.quest;
+      const questTitle = selectedQuest?.title ?? options?.questTitle;
+      const questHook = selectedQuest?.hook ?? options?.questHook;
+      const questBiome = selectedQuest?.biomeId ?? options?.questBiome ?? 'sunken_crypt';
+
       room.dungeonGraph = generateDungeonGraph(
         duration,
         room.difficulty,
         this.rng,
         players.length,
         tier,
-        options?.questBiome ?? 'sunken_crypt',
+        questBiome,
       );
-      if (options?.questTitle) {
-        room.dungeonGraph.title = options.questTitle;
+      if (questTitle) {
+        room.dungeonGraph.title = questTitle;
       }
 
       const blueprint = await this.deps.ai.generateDungeonBlueprint({
         partyName: room.party?.name ?? 'Rune Masters',
         difficulty: room.difficulty,
         durationMinutes: duration,
+        storySummary: buildCompactStorySummary(
+          storyState,
+          null,
+          room.party?.originStory ?? room.originStory,
+        ),
+        selectedQuestHook: questHook,
+        activeClues: storyState?.activeClues.slice(-3).map((c) => c.text),
+        isNemesisShowdown: selectedQuest?.isNemesisShowdown,
         characters: Object.values(room.characters).map((c) => ({
           name: c.name,
           raceId: c.raceId,
@@ -291,8 +504,8 @@ export class RoomManager {
         }),
       });
       if (blueprint) {
-        room.dungeonGraph.title = options?.questTitle ?? blueprint.title;
-        room.dungeonGraph.storyline = options?.questHook ?? blueprint.storyline;
+        room.dungeonGraph.title = questTitle ?? blueprint.title;
+        room.dungeonGraph.storyline = questHook ?? blueprint.storyline;
         room.dungeonGraph.questObjective = blueprint.questObjective;
         room.dungeonGraph.dungeonLore = blueprint.dungeonLore;
         for (const br of blueprint.rooms) {
@@ -302,6 +515,14 @@ export class RoomManager {
           target.transitionStory = br.transitionStory;
           target.description = br.description;
           if (br.storyBeat) target.storyBeat = br.storyBeat;
+          if (br.dilemma && target.roomType === 'story' && br.dilemma.choices.length >= 2) {
+            target.dilemma = {
+              id: `${target.id}_ai_dilemma`,
+              title: br.dilemma.title,
+              prompt: br.dilemma.prompt,
+              choices: br.dilemma.choices,
+            };
+          }
           if (br.trapDescription && target.trap) target.trap.description = br.trapDescription;
           if (br.propDescriptions) {
             for (const prop of target.props) {
@@ -312,7 +533,7 @@ export class RoomManager {
         }
       } else {
         room.dungeonGraph.questObjective =
-          options?.questHook ??
+          questHook ??
           'Breach the deepest sanctum and defeat the ancient guardian bound to the crypt.';
         room.dungeonGraph.dungeonLore =
           'Forgotten runemasters sealed a terrible power beneath these stones. Now the seal weakens, calling your party to restore order before darkness spreads.';
@@ -323,22 +544,50 @@ export class RoomManager {
       room.elapsedSeconds = 0;
       room.startedAtMs = Date.now();
 
-      const story = await this.deps.ai.generateOriginStory({
-        partyName: room.party?.name ?? 'Rune Masters',
-        dungeonTitle: room.dungeonGraph.title,
-        questObjective: room.dungeonGraph.questObjective,
-        dungeonLore: room.dungeonGraph.dungeonLore,
-        difficulty: room.difficulty,
-        characters: Object.values(room.characters).map((c) => ({
-          name: c.name,
-          raceId: c.raceId,
-          classId: c.classId,
-        })),
-      });
-      room.originStory = story;
-      if (room.party) {
-        room.party.originStory = story;
+      const hasPermanentOrigin = Boolean(room.party?.originStory?.trim());
+      let story: string;
+      if (hasPermanentOrigin && room.party) {
+        // Preserve permanent party origin across all subsequent dungeons!
+        story = room.party.originStory;
+        room.originStory = story;
         room.party.tier = tier;
+      } else {
+        story = await this.deps.ai.generateOriginStory({
+          partyName: room.party?.name ?? 'Rune Masters',
+          dungeonTitle: room.dungeonGraph.title,
+          questObjective: room.dungeonGraph.questObjective,
+          dungeonLore: room.dungeonGraph.dungeonLore,
+          partyBond: room.party?.partyBond,
+          partyHook: room.party?.partyHook,
+          nemesisSummary: storyState
+            ? `${storyState.nemesis.name} ${storyState.nemesis.title}: ${storyState.nemesis.scheme}`
+            : undefined,
+          difficulty: room.difficulty,
+          characters: Object.values(room.characters).map((c) => ({
+            name: c.name,
+            raceId: c.raceId,
+            classId: c.classId,
+            loreTrait: c.loreTrait,
+            loreHook: c.loreHook,
+          })),
+        });
+        room.originStory = story;
+        if (room.party) {
+          room.party.originStory = story;
+          room.party.tier = tier;
+          if (storyState) {
+            storyState.chronicle = [
+              ...storyState.chronicle.slice(-19),
+              {
+                id: randomUUID(),
+                timestamp: new Date().toISOString(),
+                kind: 'origin',
+                title: `${room.party.name} Formed`,
+                summary: story.slice(0, 220),
+              },
+            ];
+          }
+        }
       }
       room.status = 'origin';
 
@@ -347,8 +596,14 @@ export class RoomManager {
         speaker: 'DM',
         text: `${room.dungeonGraph.title} (Tier ${tier}) — ${room.dungeonGraph.dungeonLore} Quest: ${room.dungeonGraph.questObjective}`,
       });
-      this.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: story });
-      await this.exploration.speakNarration(room, `${story}`);
+      if (!hasPermanentOrigin) {
+        this.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: story });
+        await this.exploration.speakNarration(room, `${story}`);
+      } else {
+        const chapterIntro = `A new chapter begins: ${room.dungeonGraph.title}. ${room.dungeonGraph.questObjective}`;
+        this.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: chapterIntro });
+        await this.exploration.speakNarration(room, chapterIntro);
+      }
       await this.persistRoom(room);
       this.emitter.broadcastHydrate(room);
 
@@ -513,6 +768,8 @@ export class RoomManager {
           id: partyId,
           name: data.partyName?.trim() || 'Crypt Delvers',
           originStory: '',
+          partyBond: data.partyBond ?? 'ai_surprise',
+          partyHook: data.partyHook?.trim().slice(0, 160) || undefined,
           memberIds: [],
           memberUids: [uid],
           difficulty: room.difficulty,
@@ -522,6 +779,13 @@ export class RoomManager {
           townState: { unlocked: false },
           updatedAt: new Date().toISOString(),
         };
+        ensureStoryState(room.party, 1);
+      } else {
+        room.party.partyBond = data.partyBond ?? room.party.partyBond ?? 'ai_surprise';
+        if (data.partyHook !== undefined) {
+          room.party.partyHook = data.partyHook.trim().slice(0, 160) || undefined;
+        }
+        ensureStoryState(room.party, room.party.tier ?? 1);
       }
       const durLabel =
         room.targetDurationMinutes === 0 ? 'Multiday' : `${room.targetDurationMinutes}m`;
@@ -645,6 +909,11 @@ export class RoomManager {
               ? (room.dungeonGraph?.rooms[room.currentRoomId]?.name ?? null)
               : null,
             status: restoreStatus,
+            storySummary: buildCompactStorySummary(
+              room.party?.storyState,
+              room.dungeonGraph,
+              room.party?.originStory ?? room.originStory,
+            ),
             campaignLog: room.party?.campaignLog ?? [],
             recentLog: room.logEntries.slice(-6).map((e) => e.text),
             characters: Object.values(room.characters).map((c) => ({
@@ -715,6 +984,11 @@ export class RoomManager {
               ? (room.dungeonGraph?.rooms[room.currentRoomId]?.name ?? null)
               : null,
             status: restoreStatus,
+            storySummary: buildCompactStorySummary(
+              room.party?.storyState,
+              room.dungeonGraph,
+              room.party?.originStory ?? room.originStory,
+            ),
             campaignLog: room.party?.campaignLog ?? [],
             recentLog: room.logEntries.slice(-6).map((e) => e.text),
             characters: Object.values(room.characters).map((c) => ({
@@ -758,6 +1032,7 @@ export class RoomManager {
           const recap = await this.deps.ai.generateRecap({
             partyName: party.name,
             status: 'town',
+            storySummary: buildCompactStorySummary(party.storyState, null, party.originStory),
             campaignLog: party.campaignLog,
             recentLog: room.logEntries.slice(-6).map((e) => e.text),
             characters: members.map((c) => ({
@@ -848,6 +1123,8 @@ export class RoomManager {
           portraitDataUrl: data.portraitDataUrl,
         });
         character = matched.character;
+        character.loreTrait = data.loreTrait;
+        character.loreHook = data.loreHook?.trim().slice(0, 120) || undefined;
         if (matched.pendingPerkLevels.length > 0) {
           room.pendingPerkLevels[charId] = matched.pendingPerkLevels;
           room.pendingPerkCharacterIds.add(charId);
@@ -869,6 +1146,8 @@ export class RoomManager {
           startingGold: prevChar ? prevChar.gold : this.rng.int(25, 55),
           appearance: data.appearance ?? prevChar?.appearance,
           portraitDataUrl: data.portraitDataUrl ?? prevChar?.portraitDataUrl,
+          loreTrait: data.loreTrait ?? prevChar?.loreTrait,
+          loreHook: data.loreHook ?? prevChar?.loreHook,
         });
       }
       room.characters[charId] = character;
@@ -937,7 +1216,7 @@ export class RoomManager {
       if (room.status !== 'lobby') {
         return cb({ ok: false, error: 'Adventure is already starting or in progress.' });
       }
-      await this.town.enterTown(room);
+      await this.launchCampaignOrigin(room);
       cb({ ok: true });
     });
 
@@ -1019,7 +1298,7 @@ export class RoomManager {
       cb({ ok: true });
     });
 
-    socket.on('host:begin_exploration', (data, cb) => {
+    socket.on('host:begin_exploration', async (data, cb) => {
       const ctx = getRoomAndUid(data.roomCode);
       if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
       if (ctx.room.hostUid !== ctx.uid) {
@@ -1028,7 +1307,15 @@ export class RoomManager {
       if (ctx.room.status !== 'origin') {
         return cb({ ok: false, error: 'Not in opening story phase.' });
       }
-      this.enterFirstRoom(ctx.room);
+      if (ctx.room.originTimer) {
+        clearTimeout(ctx.room.originTimer);
+        ctx.room.originTimer = null;
+      }
+      if (!ctx.room.dungeonGraph) {
+        await this.town.enterTown(ctx.room);
+      } else {
+        this.enterFirstRoom(ctx.room);
+      }
       cb({ ok: true });
     });
 
@@ -1049,10 +1336,87 @@ export class RoomManager {
         }
         if (room.party) {
           const title = room.dungeonGraph?.title ?? 'the dungeon';
+          const tier = getPartyTier(getAveragePartyLevel(room.characters));
+          const story = ensureStoryState(room.party, tier);
+          const nowIso = new Date().toISOString();
           room.party.completedDungeons = (room.party.completedDungeons ?? 0) + 1;
           room.party.campaignLog.push(
             `Conquered ${title} (${room.difficulty.toUpperCase()})`,
           );
+          story.chronicle = [
+            ...story.chronicle.slice(-19),
+            {
+              id: randomUUID(),
+              timestamp: nowIso,
+              kind: 'boss',
+              title: `Conquered ${title}`,
+              summary: `Cleared on ${room.difficulty.toUpperCase()} difficulty (Tier ${tier}).`,
+            },
+          ];
+
+          if (room.activeQuest?.uniqueReward) {
+            const relic = room.activeQuest.uniqueReward;
+            const equipKey = `equip:${relic.equipmentId}`;
+            for (const c of Object.values(room.characters)) {
+              c.inventory = addItemToInventory(c.inventory, equipKey, 1);
+            }
+            if (!story.unlockedRelics.includes(relic.equipmentId)) {
+              story.unlockedRelics.push(relic.equipmentId);
+            }
+            story.specialQuests = story.specialQuests.filter(
+              (sq) => sq.id !== room.activeQuest!.id,
+            );
+            story.chronicle = [
+              ...story.chronicle.slice(-19),
+              {
+                id: randomUUID(),
+                timestamp: nowIso,
+                kind: 'quest',
+                title: `Relic Claimed: ${relic.name}`,
+                summary: `Every hero received ${relic.name} for conquering ${title}.`,
+              },
+            ];
+            this.emitter.appendLog(room, {
+              kind: 'loot',
+              speaker: 'DM',
+              text: `Unique Relic awarded to every hero: ${relic.name}!`,
+            });
+          }
+
+          if (room.activeQuest?.isNemesisShowdown) {
+            const fallenName = `${story.nemesis.name} ${story.nemesis.title}`;
+            const nextArc = story.nemesis.arcNumber + 1;
+            const defeatedCount = story.nemesis.defeatedCount + 1;
+            const nextTier = Math.min(4, Math.max(tier, story.nemesis.tier + 1)) as 1 | 2 | 3 | 4;
+            story.nemesis = createInitialNemesis(
+              nextTier,
+              room.party.id,
+              nextArc,
+              defeatedCount,
+            );
+            story.chronicle = [
+              ...story.chronicle.slice(-19),
+              {
+                id: randomUUID(),
+                timestamp: nowIso,
+                kind: 'nemesis',
+                title: `Nemesis Defeated: ${fallenName}`,
+                summary: `A new threat rises: ${story.nemesis.name} ${story.nemesis.title}.`,
+              },
+            ];
+            this.emitter.appendLog(room, {
+              kind: 'narration',
+              speaker: 'DM',
+              text: `${fallenName} is defeated! Yet whispers warn of a new foe rising: ${story.nemesis.name} ${story.nemesis.title}.`,
+            });
+          } else {
+            story.nemesis.trailProgress = Math.min(
+              story.nemesis.trailThreshold,
+              story.nemesis.trailProgress + 1,
+            );
+          }
+
+          room.activeQuest = null;
           room.party.townState.unlocked = true;
         }
         await this.town.enterTown(room);
@@ -1164,10 +1528,40 @@ export class RoomManager {
       const ctx = getRoomAndUid(data.roomCode);
       if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
       cb(
-        await this.town.embark(ctx.room, ctx.uid, (questTitle, questHook, questBiome) =>
-          this.launchDungeon(ctx.room, { questTitle, questHook, questBiome }),
+        await this.town.embark(ctx.room, ctx.uid, (quest) =>
+          this.launchDungeon(ctx.room, {
+            quest,
+            questTitle: quest?.title,
+            questHook: quest?.hook,
+            questBiome: quest?.biomeId,
+          }),
         ),
       );
+    });
+    socket.on('town:npc_talk_start', (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(this.town.startNpcTalk(ctx.room, ctx.uid, data.npcId));
+    });
+    socket.on('town:npc_talk_submit', async (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(await this.town.submitNpcTalk(ctx.room, ctx.uid, data));
+    });
+    socket.on('town:npc_react_start', (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(this.town.startNpcReact(ctx.room, ctx.uid));
+    });
+    socket.on('town:npc_react_submit', async (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(await this.town.submitNpcReact(ctx.room, ctx.uid, data));
+    });
+    socket.on('town:npc_close', (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(this.town.closeNpcDialogue(ctx.room));
     });
 
     socket.on('player:react', (data, cb) => {
@@ -1357,6 +1751,11 @@ export class RoomManager {
       const ctx = getRoomAndUid(data.roomCode);
       if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
       cb(await this.exploration.examineLore(ctx.room, ctx.uid));
+    });
+    socket.on('explore:dilemma_vote', async (data, cb) => {
+      const ctx = getRoomAndUid(data.roomCode);
+      if (!ctx) return cb({ ok: false, error: 'Unauthorized.' });
+      cb(await this.exploration.castDilemmaVote(ctx.room, ctx.uid, data.choiceId));
     });
     socket.on('explore:react', (data, cb) => {
       const ctx = getRoomAndUid(data.roomCode);
@@ -1599,8 +1998,7 @@ export class RoomManager {
 
   cleanup(): void {
     for (const room of this.rooms.values()) {
-      if (room.voiceTimer) clearTimeout(room.voiceTimer);
-      if (room.originTimer) clearTimeout(room.originTimer);
+      this.clearRoomTimers(room);
     }
     this.rooms.clear();
   }

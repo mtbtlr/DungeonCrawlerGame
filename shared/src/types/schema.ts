@@ -123,6 +123,7 @@ export interface EquipmentItemDef {
   rarity: ItemRarity;
   tier: 1 | 2 | 3 | 4;
   allowedClasses?: ClassId[];
+  unique?: boolean;
   description: string;
   range?: number; // weapons
   damageDice?: { count: number; sides: number; flat?: number };
@@ -165,6 +166,155 @@ export interface CharacterEquipment {
   trinket: string | null;
 }
 
+export type HeroTraitId =
+  | 'oathbound'
+  | 'exiled_scholar'
+  | 'grudge_bearer'
+  | 'reluctant_hero'
+  | 'relic_hunter'
+  | 'disgraced_noble';
+
+export type PartyBondId =
+  | 'break_the_curse'
+  | 'fallen_guild'
+  | 'bounty_hunters'
+  | 'border_wardens'
+  | 'ai_surprise';
+
+export type DilemmaEffectTag =
+  | 'boon'
+  | 'gold'
+  | 'clue'
+  | 'nemesis_anger'
+  | 'heal'
+  | 'risk_trap';
+
+export interface DilemmaChoice {
+  id: string;
+  label: string;
+  summary: string;
+  effectTag: DilemmaEffectTag;
+}
+
+export interface RoomDilemma {
+  id: string;
+  title: string;
+  prompt: string;
+  choices: DilemmaChoice[];
+}
+
+export interface ActiveDilemma {
+  id: string;
+  roomId: string;
+  roomName: string;
+  title: string;
+  prompt: string;
+  choices: DilemmaChoice[];
+  initiatorCharacterId: string;
+  initiatorName: string;
+  votes: Record<string, string>; // characterId -> choiceId
+  expiresAt: number;
+}
+
+export interface DilemmaRecord {
+  id: string;
+  roomName: string;
+  title: string;
+  chosenLabel: string;
+  consequence: string;
+  timestamp: string;
+}
+
+export interface ChronicleEntry {
+  id: string;
+  timestamp: string;
+  kind: 'origin' | 'dilemma' | 'clue' | 'brawl' | 'quest' | 'boss' | 'nemesis';
+  title: string;
+  summary: string;
+}
+
+export interface StoryClue {
+  id: string;
+  text: string;
+  targetQuestId?: string;
+  advancesNemesis?: boolean;
+  source: 'town_npc' | 'story_room' | 'brawl' | 'dungeon';
+  createdAt: string;
+}
+
+export interface UniqueRelicReward {
+  equipmentId: string;
+  name: string;
+  description: string;
+  slot: EquipmentSlot;
+  rarity: ItemRarity;
+  tier: 1 | 2 | 3 | 4;
+}
+
+export interface CampaignNemesis {
+  id: string;
+  name: string;
+  title: string;
+  motive: string;
+  scheme: string;
+  biomeId: BiomeId;
+  tier: 1 | 2 | 3 | 4;
+  trailProgress: number;
+  trailThreshold: number;
+  arcNumber: number;
+  defeatedCount: number;
+  lastReaction?: string;
+}
+
+export interface CampaignStoryState {
+  nemesis: CampaignNemesis;
+  activeClues: StoryClue[];
+  decisions: DilemmaRecord[];
+  chronicle: ChronicleEntry[];
+  unlockedRelics: string[];
+  specialQuests: QuestOffer[];
+}
+
+export type TownNpcAttitude = 'rumors' | 'press' | 'bribe' | 'provoke' | 'drink';
+export type TownNpcOutcome = 'none' | 'clue' | 'quest' | 'brawl';
+
+export interface TownNpc {
+  id: string;
+  name: string;
+  role: string;
+  archetype: 'innkeeper' | 'informant' | 'mercenary' | 'archivist' | 'fence';
+  greeting: string;
+  personality: string;
+  exchangesUsed: number;
+  maxExchanges: number;
+  lastReply?: string;
+  lastOutcome?: TownNpcOutcome;
+}
+
+export interface ActiveTownDialogue {
+  npcId: string;
+  npcName: string;
+  npcRole: string;
+  phase: 'idle' | 'lead_recording' | 'react_window' | 'react_recording' | 'resolving' | 'resolved';
+  lead: {
+    characterId: string;
+    characterName: string;
+    text: string;
+    attitude?: TownNpcAttitude;
+  } | null;
+  reactorCharacterId: string | null;
+  reactorCharacterName: string | null;
+  reactor: {
+    characterId: string;
+    characterName: string;
+    text: string;
+  } | null;
+  windowExpiresAt: number | null;
+  lastReply?: string;
+  lastOutcome?: TownNpcOutcome;
+  outcomeSummary?: string;
+}
+
 /** Forward-compatible Levels 1-20 character record persisted in Firestore. */
 export interface CharacterDoc {
   id: string;
@@ -187,6 +337,8 @@ export interface CharacterDoc {
   relentlessUsedInDungeon: boolean;
   appearance?: string;
   portraitDataUrl?: string;
+  loreTrait?: HeroTraitId;
+  loreHook?: string;
   createdAt: string;
 }
 
@@ -194,6 +346,9 @@ export interface PartyDoc {
   id: string;
   name: string;
   originStory: string;
+  partyBond?: PartyBondId;
+  partyHook?: string;
+  storyState?: CampaignStoryState;
   memberIds: string[];
   memberUids?: string[];
   difficulty: Difficulty;
@@ -240,6 +395,7 @@ export const BiomeIdSchema = z.enum([
   'astral_spire',
 ]);
 export type BiomeId = z.infer<typeof BiomeIdSchema>;
+export type ArenaBiomeId = BiomeId | 'tavern_brawl';
 
 export interface QuestOffer {
   id: string;
@@ -251,6 +407,11 @@ export interface QuestOffer {
   recommendedDuration: SessionDurationMinutes;
   difficulty: Difficulty;
   bossTeaser: string;
+  isSpecial?: boolean;
+  isNemesisShowdown?: boolean;
+  uniqueReward?: UniqueRelicReward;
+  clues?: string[];
+  sourceNpcName?: string;
 }
 
 export interface TownState {
@@ -262,6 +423,9 @@ export interface TownState {
   selectedDifficulty: Difficulty;
   marketByCharacterId: Record<string, ShopListing[]>;
   innRested: boolean;
+  npcs?: TownNpc[];
+  brawlUsed?: boolean;
+  activeDialogue?: ActiveTownDialogue | null;
 }
 
 export interface SavedPartySummary {
@@ -316,7 +480,7 @@ export interface RoomTrap {
 
 export interface DungeonProp {
   id: string;
-  kind: 'chest' | 'altar' | 'lever' | 'statue' | 'torch' | 'rubble';
+  kind: 'chest' | 'altar' | 'lever' | 'statue' | 'torch' | 'rubble' | 'table' | 'barrel';
   label: string;
   x: number;
   y: number;
@@ -356,6 +520,7 @@ export interface DungeonRoom {
   trap?: RoomTrap;
   storyBeat?: string;
   storyDiscovered?: boolean;
+  dilemma?: RoomDilemma;
   transitionStory?: string;
   description: string;
 }
@@ -363,7 +528,7 @@ export interface DungeonRoom {
 export interface DungeonGraph {
   id: string;
   title: string;
-  biome?: BiomeId;
+  biome?: ArenaBiomeId;
   storyline?: string;
   questObjective?: string;
   dungeonLore?: string;

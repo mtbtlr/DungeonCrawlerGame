@@ -4,6 +4,7 @@ import {
   computeEffectiveStats,
   DIFFICULTY_CONFIGS,
   defaultRng,
+  ensureStoryState,
   getOppositeDirection,
   getPartyTier,
   manhattanDistance,
@@ -11,6 +12,7 @@ import {
   rollConsumableDrop,
   shouldSteerToBoss,
   STANDARD_TIER1_MONSTER_IDS,
+  STORY_DILEMMA_TEMPLATES,
   tileKey,
   type AiDmResponse,
   type DoorDirection,
@@ -22,14 +24,17 @@ import {
 } from '@dungeon/shared';
 import { getAveragePartyLevel } from './types.js';
 import type { AiDmProvider } from '../ai/aiDmProvider.js';
+import { buildCompactStorySummary } from '../ai/dmPrompts.js';
 import { createIdleVoiceState, type ActiveRoom, type RoomEmitter } from './types.js';
 
 export const REACT_WINDOW_MS = 3000;
+export const DILEMMA_VOTE_TIMEOUT_MS = 15_000;
 
 export interface ExplorationControllerDeps {
   ai: AiDmProvider;
   emitter: RoomEmitter;
   rng?: Rng;
+  dilemmaTimeoutMs?: number;
   onStartCombat: (
     room: ActiveRoom,
     options: { isAmbush: boolean; monsterIdsOverride?: string[]; reason?: string },
@@ -472,31 +477,241 @@ export class ExplorationController {
     if (currentRoom.storyDiscovered) {
       return { ok: false, error: 'This story clue has already been discovered.' };
     }
-
-    currentRoom.storyDiscovered = true;
-    currentRoom.inspected = true;
-    for (const p of currentRoom.props) {
-      if (p.kind === 'statue') p.interacted = true;
+    if (room.activeDilemma) {
+      return { ok: false, error: 'A moral dilemma vote is already in progress.' };
     }
 
-    for (const h of Object.values(room.characters)) {
-      if (h.currentHp > 0) {
-        const hpGain = Math.max(3, Math.round(h.maxHp * 0.15));
-        const mpGain = Math.max(1, Math.round(h.maxMp * 0.15));
-        h.currentHp = Math.min(h.maxHp, h.currentHp + hpGain);
-        h.currentMp = Math.min(h.maxMp, h.currentMp + mpGain);
-      }
-    }
+    const fallbackTemplate = STORY_DILEMMA_TEMPLATES[0]!;
+    const dilemma = currentRoom.dilemma ?? {
+      id: `${currentRoom.id}_${fallbackTemplate.id}`,
+      title: fallbackTemplate.title,
+      prompt: fallbackTemplate.prompt,
+      choices: fallbackTemplate.choices.map((c) => ({ ...c })),
+    };
+    const timeoutMs = this.deps.dilemmaTimeoutMs ?? DILEMMA_VOTE_TIMEOUT_MS;
+    room.activeDilemma = {
+      id: dilemma.id,
+      roomId: currentRoom.id,
+      roomName: currentRoom.name,
+      title: dilemma.title,
+      prompt: dilemma.prompt,
+      choices: dilemma.choices.map((c) => ({ ...c })),
+      initiatorCharacterId: char.id,
+      initiatorName: char.name,
+      votes: {},
+      expiresAt: Date.now() + timeoutMs,
+    };
 
-    const lore =
-      currentRoom.storyBeat ??
-      'Ancient carvings reveal a warning left behind by earlier Rune Masters.';
-    const msg = `${char.name} uncovers a chronicle in ${currentRoom.name}: ${lore} (Party boon: +15% HP & MP!)`;
-    this.deps.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: msg });
-    this.speakNarrationAsync(room, lore);
+    if (room.dilemmaTimer) clearTimeout(room.dilemmaTimer);
+    room.dilemmaTimer = setTimeout(() => {
+      void this.resolveActiveDilemma(room);
+    }, timeoutMs);
+
+    const intro = `${char.name} uncovers a moral dilemma in ${currentRoom.name}: ${dilemma.title} — ${dilemma.prompt}`;
+    this.deps.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: intro });
+    this.speakNarrationAsync(room, `${dilemma.title}. ${dilemma.prompt}`);
     await this.deps.emitter.persist(room);
     this.deps.emitter.broadcastHydrate(room);
     return { ok: true };
+  }
+
+  async castDilemmaVote(
+    room: ActiveRoom,
+    uid: string,
+    choiceId: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (room.status !== 'exploring' || !room.activeDilemma) {
+      return { ok: false, error: 'No moral dilemma is open for voting.' };
+    }
+    const char = this.requireChar(room, uid);
+    if (!char) return { ok: false, error: 'Character not found.' };
+    const dilemma = room.activeDilemma;
+    if (!dilemma.choices.some((c) => c.id === choiceId)) {
+      return { ok: false, error: 'Invalid dilemma choice.' };
+    }
+
+    dilemma.votes[char.id] = choiceId;
+    this.deps.emitter.broadcastHydrate(room);
+
+    const eligibleChars = Array.from(room.players.values())
+      .filter((p) => p.connected && p.characterId && (room.characters[p.characterId]?.currentHp ?? 0) > 0)
+      .map((p) => p.characterId!);
+    const totalNeeded = eligibleChars.length > 0 ? eligibleChars : [char.id];
+    const allVoted = totalNeeded.every((cid) => Boolean(dilemma.votes[cid]));
+
+    if (allVoted) {
+      await this.resolveActiveDilemma(room);
+    }
+    return { ok: true };
+  }
+
+  async resolveActiveDilemma(room: ActiveRoom): Promise<void> {
+    if (room.dilemmaTimer) {
+      clearTimeout(room.dilemmaTimer);
+      room.dilemmaTimer = null;
+    }
+    const active = room.activeDilemma;
+    if (!active) return;
+    room.activeDilemma = null;
+
+    const currentRoom = room.dungeonGraph?.rooms[active.roomId];
+    const counts = new Map<string, number>();
+    for (const choice of active.choices) {
+      counts.set(choice.id, 0);
+    }
+    for (const votedId of Object.values(active.votes)) {
+      if (counts.has(votedId)) {
+        counts.set(votedId, (counts.get(votedId) ?? 0) + 1);
+      }
+    }
+
+    let maxVotes = -1;
+    let tiedIds: string[] = [];
+    for (const choice of active.choices) {
+      const c = counts.get(choice.id) ?? 0;
+      if (c > maxVotes) {
+        maxVotes = c;
+        tiedIds = [choice.id];
+      } else if (c === maxVotes) {
+        tiedIds.push(choice.id);
+      }
+    }
+
+    const initiatorVote = active.votes[active.initiatorCharacterId];
+    const firstVotedTie = Object.values(active.votes).find((vid) => tiedIds.includes(vid));
+    const winningId =
+      tiedIds.length === 1
+        ? tiedIds[0]!
+        : initiatorVote && tiedIds.includes(initiatorVote)
+          ? initiatorVote
+          : (firstVotedTie ?? tiedIds[0] ?? active.choices[0]!.id);
+    const chosen = active.choices.find((c) => c.id === winningId) ?? active.choices[0]!;
+
+    const tier = getPartyTier(getAveragePartyLevel(room.characters));
+    const heroes = Object.values(room.characters);
+    const nowIso = new Date().toISOString();
+    let consequence = '';
+
+    const storyState = room.party ? ensureStoryState(room.party, tier) : null;
+    switch (chosen.effectTag) {
+      case 'heal':
+        for (const h of heroes) {
+          if (h.currentHp > 0) {
+            h.currentHp = Math.min(h.maxHp, h.currentHp + Math.max(4, Math.round(h.maxHp * 0.25)));
+            h.currentMp = Math.min(h.maxMp, h.currentMp + Math.max(2, Math.round(h.maxMp * 0.25)));
+          }
+        }
+        consequence = 'Restorative light sweeps over the party (+25% HP & MP).';
+        break;
+      case 'boon':
+        for (const h of heroes) {
+          if (h.currentHp > 0) {
+            h.currentHp = Math.min(h.maxHp, h.currentHp + Math.max(3, Math.round(h.maxHp * 0.15)));
+            h.currentMp = Math.min(h.maxMp, h.currentMp + Math.max(1, Math.round(h.maxMp * 0.15)));
+          }
+        }
+        consequence = 'A protective blessing restores +15% HP & MP to every hero.';
+        break;
+      case 'gold': {
+        const goldEach = 25 * tier;
+        for (const h of heroes) h.gold += goldEach;
+        consequence = `Each hero claims ${goldEach}g from the chamber!`;
+        break;
+      }
+      case 'clue': {
+        for (const h of heroes) {
+          if (h.currentHp > 0) {
+            h.currentMp = Math.min(h.maxMp, h.currentMp + Math.max(1, Math.round(h.maxMp * 0.1)));
+          }
+        }
+        const clueText =
+          currentRoom?.storyBeat ??
+          `Evidence from ${active.title} points directly toward your Nemesis's stronghold.`;
+        if (storyState) {
+          storyState.nemesis.trailProgress = Math.min(
+            storyState.nemesis.trailThreshold,
+            storyState.nemesis.trailProgress + 1,
+          );
+          storyState.activeClues = [
+            ...storyState.activeClues.slice(-7),
+            {
+              id: randomUUID(),
+              text: clueText,
+              advancesNemesis: true,
+              source: 'story_room',
+              createdAt: nowIso,
+            },
+          ];
+        }
+        consequence = `Clue uncovered (+1 Nemesis trail, +10% MP): ${clueText}`;
+        break;
+      }
+      case 'nemesis_anger': {
+        const goldEach = 35 * tier;
+        for (const h of heroes) h.gold += goldEach;
+        if (storyState) {
+          storyState.nemesis.trailProgress = Math.min(
+            storyState.nemesis.trailThreshold,
+            storyState.nemesis.trailProgress + 1,
+          );
+          storyState.nemesis.lastReaction = `Incensed by your choice at ${active.title}.`;
+        }
+        consequence = `Claimed ${goldEach}g each — and angered your Nemesis (+1 trail)!`;
+        break;
+      }
+      case 'risk_trap': {
+        const goldEach = 30 * tier;
+        for (const h of heroes) h.gold += goldEach;
+        const initiator = room.characters[active.initiatorCharacterId];
+        if (initiator && initiator.currentHp > 1) {
+          const nick = Math.max(1, Math.min(initiator.currentHp - 1, Math.round(initiator.maxHp * 0.15)));
+          initiator.currentHp -= nick;
+          consequence = `Gained ${goldEach}g each, though a spark singes ${initiator.name} for ${nick} HP.`;
+        } else {
+          consequence = `Gained ${goldEach}g each from the risky gambit!`;
+        }
+        break;
+      }
+    }
+
+    if (currentRoom) {
+      currentRoom.storyDiscovered = true;
+      currentRoom.inspected = true;
+      for (const p of currentRoom.props) {
+        if (p.kind === 'statue') p.interacted = true;
+      }
+    }
+
+    if (storyState) {
+      storyState.decisions = [
+        ...storyState.decisions.slice(-5),
+        {
+          id: randomUUID(),
+          roomName: active.roomName,
+          title: active.title,
+          chosenLabel: chosen.label,
+          consequence,
+          timestamp: nowIso,
+        },
+      ];
+      storyState.chronicle = [
+        ...storyState.chronicle.slice(-19),
+        {
+          id: randomUUID(),
+          timestamp: nowIso,
+          kind: 'dilemma',
+          title: `${active.title}: ${chosen.label}`,
+          summary: consequence,
+        },
+      ];
+    }
+
+    const tieNote = tiedIds.length > 1 ? ' (Tie broken to initiating hero)' : '';
+    const msg = `Party chose "${chosen.label}"${tieNote}! ${consequence}`;
+    this.deps.emitter.appendLog(room, { kind: 'narration', speaker: 'DM', text: msg });
+    this.speakNarrationAsync(room, msg);
+    await this.deps.emitter.persist(room);
+    this.deps.emitter.broadcastHydrate(room);
   }
 
   initiateEnterDoor(
@@ -820,6 +1035,11 @@ export class ExplorationController {
       room: currentRoom,
       difficulty: room.difficulty,
       bossSteeringActive,
+      storySummary: buildCompactStorySummary(
+        room.party?.storyState,
+        room.dungeonGraph,
+        room.party?.originStory ?? room.originStory,
+      ),
       lead,
       reactor,
       characters: chars,

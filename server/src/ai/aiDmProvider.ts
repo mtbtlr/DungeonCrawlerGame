@@ -1,27 +1,44 @@
 import type {
   AiDmResponse,
+  BiomeId,
   CharacterDoc,
   ClassId,
   Difficulty,
+  DilemmaChoice,
   DungeonRoom,
   ExplorationActionInput,
   RaceId,
   SkillCheckRollResult,
+  TownNpcAttitude,
+  TownNpcOutcome,
 } from '@dungeon/shared';
 
 export interface OriginStoryInput {
   partyName: string;
   dungeonTitle: string;
+  arrivingAtTown?: boolean;
   questObjective?: string;
   dungeonLore?: string;
+  partyBond?: string;
+  partyHook?: string;
+  nemesisSummary?: string;
   difficulty: Difficulty;
-  characters: Array<Pick<CharacterDoc, 'name' | 'raceId' | 'classId'>>;
+  characters: Array<
+    Pick<CharacterDoc, 'name' | 'raceId' | 'classId'> & {
+      loreTrait?: string;
+      loreHook?: string;
+    }
+  >;
 }
 
 export interface DungeonBlueprintInput {
   partyName: string;
   difficulty: Difficulty;
   durationMinutes: number;
+  storySummary?: string;
+  selectedQuestHook?: string;
+  activeClues?: string[];
+  isNemesisShowdown?: boolean;
   characters: Array<Pick<CharacterDoc, 'name' | 'raceId' | 'classId'>>;
   rooms: Array<{
     id: string;
@@ -47,6 +64,11 @@ export interface DungeonBlueprintResult {
     description: string;
     storyBeat?: string;
     trapDescription?: string;
+    dilemma?: {
+      title: string;
+      prompt: string;
+      choices: DilemmaChoice[];
+    };
     propDescriptions?: Record<string, string>;
   }>;
 }
@@ -68,11 +90,48 @@ export interface ExplorationPromptInput {
   room: DungeonRoom;
   difficulty: Difficulty;
   bossSteeringActive: boolean;
+  storySummary?: string;
   lead: ExplorationActionInput;
   reactor?: ExplorationActionInput | null;
   characters: Array<Pick<CharacterDoc, 'id' | 'name' | 'raceId' | 'classId' | 'currentHp' | 'maxHp'>>;
   recentLog: string[];
   resolvedSkillCheck?: SkillCheckRollResult;
+}
+
+export interface TownNpcPromptInput {
+  npc: {
+    name: string;
+    role: string;
+    personality: string;
+    exchangesUsed: number;
+  };
+  partyName: string;
+  tier: 1 | 2 | 3 | 4;
+  storySummary?: string;
+  brawlUsed: boolean;
+  quests: Array<{ id: string; title: string; biomeId: BiomeId }>;
+  lead: {
+    characterName: string;
+    text: string;
+    attitude?: TownNpcAttitude;
+  };
+  reactor?: {
+    characterName: string;
+    text: string;
+  } | null;
+}
+
+export interface TownNpcResponse {
+  reply: string;
+  outcome: TownNpcOutcome;
+  clueText?: string;
+  targetQuestId?: string;
+  advancesNemesis?: boolean;
+  questTitle?: string;
+  questHook?: string;
+  biomeId?: BiomeId;
+  relicName?: string;
+  brawlReason?: string;
 }
 
 export interface TtsAudioResult {
@@ -85,6 +144,7 @@ export interface RecapInput {
   dungeonTitle?: string | null;
   currentRoomName?: string | null;
   status: string;
+  storySummary?: string;
   campaignLog: string[];
   recentLog: string[];
   characters: Array<{
@@ -96,14 +156,69 @@ export interface RecapInput {
   }>;
 }
 
+export interface AiHealthInfo {
+  llm: string;
+  llmFallback: string;
+  tts: string;
+  stt: string;
+  sttFallback: string;
+  aiNodeConfigured: boolean;
+  aiNodeReachable?: boolean;
+}
+
 export interface AiDmProvider {
   generateOriginStory(input: OriginStoryInput): Promise<string>;
   generateRecap(input: RecapInput): Promise<string>;
   generateDungeonBlueprint(input: DungeonBlueprintInput): Promise<DungeonBlueprintResult | null>;
   generateCharacterPortrait(input: PortraitInput): Promise<PortraitResult>;
   resolveExploration(input: ExplorationPromptInput): Promise<AiDmResponse>;
+  resolveTownNpc(input: TownNpcPromptInput): Promise<TownNpcResponse>;
   transcribeAudio(audioBase64: string, mimeType: string): Promise<string>;
   synthesizeSpeech(text: string): Promise<TtsAudioResult>;
+  getHealthInfo?(): Promise<AiHealthInfo>;
+}
+
+export function buildFallbackTownNpcResponse(input: TownNpcPromptInput): TownNpcResponse {
+  const attitude = input.lead.attitude ?? 'rumors';
+  const reactClause = input.reactor
+    ? ` ${input.reactor.characterName} chimes in right behind them.`
+    : '';
+  const targetQuest = input.quests[0];
+
+  if (attitude === 'provoke' && !input.brawlUsed) {
+    return {
+      reply: `${input.npc.name} slams a heavy tankard down! "Wrong table, hero—let's settle this with knuckles!"${reactClause}`,
+      outcome: 'brawl',
+      brawlReason: `${input.lead.characterName} provoked ${input.npc.name} inside the Crimson Hearth!`,
+    };
+  }
+
+  if (attitude === 'bribe' || attitude === 'press') {
+    const biomes: BiomeId[] = ['lava_vault', 'frozen_sanctum', 'mossy_ruins', 'astral_spire', 'sunken_crypt'];
+    const biomeId = biomes[input.npc.exchangesUsed % biomes.length] ?? 'lava_vault';
+    return {
+      reply: `${input.npc.name} lowers their voice and slides a sealed parchment toward ${input.lead.characterName}. "There's a hidden vault nobody's survived—bring back its relic and it's yours."${reactClause}`,
+      outcome: 'quest',
+      questTitle: `The ${input.npc.role.split(' ')[0] ?? 'Secret'}'s Contract`,
+      questHook: `Tipped off by ${input.npc.name}: a dangerous vault hides a coveted relic tied to your campaign.`,
+      biomeId,
+    };
+  }
+
+  if (attitude === 'rumors' || attitude === 'drink' || input.brawlUsed) {
+    return {
+      reply: `${input.npc.name} taps the table softly. "Word on the road says your nemesis has been paying smugglers for old rune keys—watch the side chambers."${reactClause}`,
+      outcome: 'clue',
+      clueText: `${input.npc.name}'s whisper: scouts linked ${targetQuest ? targetQuest.title : 'the next vault'} directly to your Nemesis's scheme.`,
+      targetQuestId: targetQuest?.id,
+      advancesNemesis: true,
+    };
+  }
+
+  return {
+    reply: `${input.npc.name} nods thoughtfully over the lantern light. "Keep your blades sharp—the border isn't getting any quieter."${reactClause}`,
+    outcome: 'none',
+  };
 }
 
 export function buildFallbackRecap(input: RecapInput): string {
@@ -144,6 +259,13 @@ export function buildFallbackOriginStory(input: OriginStoryInput): string {
   const roster = input.characters
     .map((c) => `${c.name} the ${c.raceId.replace('_', '-')} ${c.classId.replace('_', ' ')}`)
     .join(', ');
+  if (input.arrivingAtTown) {
+    const threat = input.nemesisSummary ? ` Rumors warn of ${input.nemesisSummary}.` : '';
+    const goal = input.questObjective
+      ? ` ${input.questObjective}`
+      : ' Stock up at the Market, question the Tavern locals for clues and special contracts, and choose your first quest on the Quest Board.';
+    return `Bound by blood-red runes and a desperate plea, ${roster} formed ${input.partyName} as dusk settles over the Crimson Hearth.${threat}${goal}`;
+  }
   const mission = input.questObjective ? ` Your mission: ${input.questObjective}` : '';
   const lore = input.dungeonLore ? ` ${input.dungeonLore}` : '';
   return `Bound by blood-red runes and a desperate plea, ${roster} formed ${input.partyName} at dusk.${lore}${mission} Now the iron gates of ${input.dungeonTitle} groan open—step inside!`;

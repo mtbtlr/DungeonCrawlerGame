@@ -2,9 +2,11 @@ import React, { useMemo, useState } from 'react';
 import {
   CLASS_DEFS,
   CLASS_LIST,
+  HERO_TRAITS,
   RACE_DEFS,
   RACE_LIST,
   type ClassId,
+  type HeroTraitId,
   type RaceId,
 } from '@dungeon/shared';
 import {
@@ -17,6 +19,8 @@ interface CharacterCreatorProps {
   initialRace?: RaceId;
   initialClass?: ClassId;
   initialPortrait?: string;
+  initialLoreTrait?: HeroTraitId;
+  initialLoreHook?: string;
   isSaved: boolean;
   isReady: boolean;
   onSave: (data: {
@@ -24,6 +28,8 @@ interface CharacterCreatorProps {
     raceId: RaceId;
     classId: ClassId;
     portraitDataUrl?: string;
+    loreTrait?: HeroTraitId;
+    loreHook?: string;
   }) => void;
   onToggleReady: (ready: boolean) => void;
 }
@@ -33,6 +39,8 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({
   initialRace = 'human',
   initialClass = 'fighter',
   initialPortrait,
+  initialLoreTrait,
+  initialLoreHook = '',
   isSaved,
   isReady,
   onSave,
@@ -41,6 +49,8 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({
   const [name, setName] = useState(initialName);
   const [raceId, setRaceId] = useState<RaceId>(initialRace);
   const [classId, setClassId] = useState<ClassId>(initialClass);
+  const [loreTrait, setLoreTrait] = useState<HeroTraitId>(initialLoreTrait ?? 'oathbound');
+  const [loreHook, setLoreHook] = useState(initialLoreHook);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string>(
     initialPortrait ?? getDefaultPortraitForClass(initialClass),
   );
@@ -160,6 +170,31 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({
         </div>
       </div>
 
+      <div>
+        <span className="small muted">Lore Trait (Optional Backstory)</span>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+          {HERO_TRAITS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={loreTrait === t.id ? 'primary' : ''}
+              onClick={() => setLoreTrait(t.id)}
+              title={t.tagline}
+              style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <input
+          style={{ marginTop: 6 }}
+          placeholder="Optional 1-sentence backstory hook..."
+          value={loreHook}
+          onChange={(e) => setLoreHook(e.target.value)}
+          maxLength={120}
+        />
+      </div>
+
       <button
         className="primary"
         disabled={!name.trim()}
@@ -169,6 +204,8 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({
             raceId,
             classId,
             portraitDataUrl,
+            loreTrait,
+            loreHook: loreHook.trim() || undefined,
           })
         }
       >

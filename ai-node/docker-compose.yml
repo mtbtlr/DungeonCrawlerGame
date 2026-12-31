@@ -1,0 +1,82 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: runemasters-ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-4}
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:--1}
+      OLLAMA_MAX_QUEUE: ${OLLAMA_MAX_QUEUE:-64}
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # No host ports published: reachable only through Caddy on ai-net.
+    networks:
+      - ai-net
+
+  kokoro-tts:
+    image: ghcr.io/remsky/kokoro-fastapi-gpu:latest
+    container_name: runemasters-kokoro
+    restart: unless-stopped
+    environment:
+      USE_GPU: "true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - ai-net
+
+  whisper-stt:
+    image: fedirz/faster-whisper-server:latest-cuda
+    container_name: runemasters-whisper
+    restart: unless-stopped
+    environment:
+      WHISPER__MODEL: ${WHISPER_MODEL:-Systran/faster-whisper-small}
+    volumes:
+      - whisper_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - ai-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: runemasters-ai-proxy
+    restart: unless-stopped
+    environment:
+      AI_NODE_API_KEY: ${AI_NODE_API_KEY:-}
+    ports:
+      # Bind to 127.0.0.1 in local dev, or the VM private VPC IP in GCP production.
+      - "${AI_NODE_BIND_HOST:-127.0.0.1}:${AI_NODE_PORT:-8090}:8090"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - ollama
+      - kokoro-tts
+      - whisper-stt
+    networks:
+      - ai-net
+
+volumes:
+  ollama_data:
+  whisper_cache:
+
+networks:
+  ai-net:
+    driver: bridge

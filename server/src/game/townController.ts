@@ -3,22 +3,82 @@ import {
   addItemToInventory,
   CONSUMABLE_DEFS,
   createSeededRng,
+  ensureStoryState,
   EQUIPMENT_DEFS,
   getConsumablePrice,
   getEquipmentPrice,
   getPartyTier,
   getSellPrice,
   isEquipmentEligibleForClass,
+  pickUniqueRelicForTier,
   removeItemFromInventory,
+  TOWN_NPC_ATTITUDES,
+  type ActiveTownDialogue,
   type BiomeId,
   type CharacterDoc,
   type Difficulty,
   type QuestOffer,
   type SessionDurationMinutes,
   type ShopListing,
+  type TownNpc,
+  type TownNpcAttitude,
   type TownState,
 } from '@dungeon/shared';
+import type { AiDmProvider } from '../ai/aiDmProvider.js';
+import { buildCompactStorySummary } from '../ai/dmPrompts.js';
 import { getAveragePartyLevel, type ActiveRoom, type RoomEmitter } from './types.js';
+
+export const TOWN_NPC_REACT_WINDOW_MS = 3000;
+
+const TOWN_NPC_TEMPLATES: ReadonlyArray<{
+  id: string;
+  name: string;
+  role: string;
+  archetype: TownNpc['archetype'];
+  greeting: string;
+  personality: string;
+}> = [
+  {
+    id: 'npc_innkeeper',
+    name: 'Maren Ironkettle',
+    role: 'Innkeeper',
+    archetype: 'innkeeper',
+    greeting: 'Pull up a stool, heroes—my hearth stays warm, and travelers spill secrets after two mugs.',
+    personality: 'Warm, sharp-eyed tavern owner who knows every mercenary rumor.',
+  },
+  {
+    id: 'npc_informant',
+    name: 'Vex the Whisper',
+    role: 'Hooded Informant',
+    archetype: 'informant',
+    greeting: 'Coin buys maps; courage buys truth. Which brings you to my dark corner?',
+    personality: 'Dry-witted smuggler tracking your Nemesis’s agents for a price.',
+  },
+  {
+    id: 'npc_mercenary',
+    name: 'Captain Orin',
+    role: 'Sellsword Veteran',
+    archetype: 'mercenary',
+    greeting: 'Think you’re tough enough for the deep vaults? Watch your tone or prove it.',
+    personality: 'Blunt, proud veteran with a hair-trigger temper and deep knowledge of lost relics.',
+  },
+  {
+    id: 'npc_archivist',
+    name: 'Sera Quillbane',
+    role: 'Rune Archivist',
+    archetype: 'archivist',
+    greeting: 'Every shard you drag up from below adds another line to the forbidden ledger.',
+    personality: 'Intense scholar eager to decode clues and trade leads on ancient vaults.',
+  },
+];
+
+const BIOME_LABELS: Record<BiomeId, string> = {
+  sunken_crypt: 'Sunken Ruins',
+  lava_vault: 'Volcanic Keep',
+  frozen_sanctum: 'Frozen Crypt',
+  mossy_ruins: 'Mossy Ruins',
+  astral_spire: 'Astral Vault',
+};
 
 function hashString(str: string): number {
   let h = 2166136261;
@@ -81,6 +141,9 @@ const QUEST_TEMPLATES: Array<{
 
 export interface TownControllerDeps {
   emitter: RoomEmitter;
+  ai?: AiDmProvider;
+  npcReactWindowMs?: number;
+  onTriggerTownBrawl?: (room: ActiveRoom, reason: string) => Promise<void>;
 }
 
 export class TownController {
@@ -95,7 +158,10 @@ export class TownController {
     const listings: ShopListing[] = [];
 
     const eligibleEquip = Object.values(EQUIPMENT_DEFS).filter(
-      (item) => item.tier === tier && isEquipmentEligibleForClass(item, char.classId),
+      (item) =>
+        !item.unique &&
+        item.tier === tier &&
+        isEquipmentEligibleForClass(item, char.classId),
     );
     const bySlot = {
       weapon: eligibleEquip.filter((i) => i.slot === 'weapon'),
@@ -179,7 +245,60 @@ export class TownController {
     const tier = getPartyTier(avgLevel);
     const shopSeed = opts?.shopSeed ?? randomUUID();
 
+    const rng = createSeededRng(hashString(`${shopSeed}:npcs`));
+    const shuffledNpcs = [...TOWN_NPC_TEMPLATES].sort(() => rng.next() - 0.5);
+    const npcs: TownNpc[] = shuffledNpcs.slice(0, 3).map((n) => ({
+      ...n,
+      exchangesUsed: 0,
+      maxExchanges: 2,
+    }));
+
     const quests = this.buildQuestOffers(shopSeed, tier, room.difficulty);
+    if (room.party) {
+      const story = ensureStoryState(room.party, tier);
+      // Merge persisted special NPC quests
+      for (const sq of story.specialQuests) {
+        if (!quests.some((q) => q.id === sq.id)) {
+          quests.unshift(structuredClone(sq));
+        }
+      }
+      // Attach Nemesis Showdown quest once trail reaches threshold
+      if (story.nemesis.trailProgress >= story.nemesis.trailThreshold) {
+        const showdownId = `nemesis_showdown_${story.nemesis.id}`;
+        if (!quests.some((q) => q.id === showdownId)) {
+          const trophy = pickUniqueRelicForTier(
+            tier,
+            `${story.nemesis.id}:trophy`,
+            story.unlockedRelics,
+          );
+          quests.unshift({
+            id: showdownId,
+            title: `Showdown: ${story.nemesis.name} ${story.nemesis.title}`,
+            hook: `${story.nemesis.motive} Tracked down after ${story.nemesis.trailProgress}/${story.nemesis.trailThreshold} clues!`,
+            biome: BIOME_LABELS[story.nemesis.biomeId],
+            biomeId: story.nemesis.biomeId,
+            tier,
+            recommendedDuration: 60,
+            difficulty: room.difficulty,
+            bossTeaser: `Confront ${story.nemesis.name} ${story.nemesis.title} and end this campaign arc!`,
+            isSpecial: true,
+            isNemesisShowdown: true,
+            uniqueReward: trophy,
+            clues: story.activeClues.slice(-2).map((c) => c.text),
+          });
+        }
+      }
+      // Attach matching clues onto quest cards
+      for (const q of quests) {
+        const matching = story.activeClues
+          .filter((c) => c.targetQuestId === q.id)
+          .map((c) => c.text);
+        if (matching.length > 0) {
+          q.clues = Array.from(new Set([...(q.clues ?? []), ...matching]));
+        }
+      }
+    }
+
     const marketByCharacterId: Record<string, ShopListing[]> = {};
     for (const char of Object.values(room.characters)) {
       marketByCharacterId[char.id] = this.buildMarketListingsForCharacter(char, shopSeed, tier);
@@ -194,6 +313,9 @@ export class TownController {
       selectedDifficulty: room.difficulty,
       marketByCharacterId,
       innRested: false,
+      npcs,
+      brawlUsed: false,
+      activeDialogue: null,
     };
 
     room.town = town;
@@ -378,14 +500,446 @@ export class TownController {
     return { ok: true };
   }
 
+  private clearDialogueTimer(room: ActiveRoom): void {
+    if (room.townDialogueTimer) {
+      clearTimeout(room.townDialogueTimer);
+      room.townDialogueTimer = null;
+    }
+  }
+
+  startNpcTalk(
+    room: ActiveRoom,
+    uid: string,
+    npcId: string,
+  ): { ok: boolean; error?: string } {
+    if (room.status !== 'town' || !room.town) {
+      return { ok: false, error: 'You must be in Town to talk to NPCs.' };
+    }
+    const player = room.players.get(uid);
+    const char = player?.characterId ? room.characters[player.characterId] : undefined;
+    if (!char) return { ok: false, error: 'Character not found.' };
+    const npc = room.town.npcs?.find((n) => n.id === npcId);
+    if (!npc) return { ok: false, error: 'NPC not found in Town.' };
+    if (npc.exchangesUsed >= npc.maxExchanges) {
+      return { ok: false, error: `${npc.name} has nothing more to share this visit.` };
+    }
+    const curr = room.town.activeDialogue;
+    if (curr && curr.phase !== 'idle' && curr.phase !== 'resolved') {
+      return { ok: false, error: 'Another conversation is already in progress.' };
+    }
+
+    this.clearDialogueTimer(room);
+    room.town.activeDialogue = {
+      npcId: npc.id,
+      npcName: npc.name,
+      npcRole: npc.role,
+      phase: 'lead_recording',
+      lead: { characterId: char.id, characterName: char.name, text: '' },
+      reactorCharacterId: null,
+      reactorCharacterName: null,
+      reactor: null,
+      windowExpiresAt: null,
+    };
+    this.deps.emitter.broadcastHydrate(room);
+    return { ok: true };
+  }
+
+  async submitNpcTalk(
+    room: ActiveRoom,
+    uid: string,
+    data: {
+      npcId: string;
+      text?: string;
+      attitude?: TownNpcAttitude;
+      audioBase64?: string;
+      mimeType?: string;
+    },
+  ): Promise<{ ok: boolean; error?: string; transcript?: string }> {
+    if (room.status !== 'town' || !room.town) {
+      return { ok: false, error: 'Not in Town.' };
+    }
+    const player = room.players.get(uid);
+    const char = player?.characterId ? room.characters[player.characterId] : undefined;
+    if (!char) return { ok: false, error: 'Character not found.' };
+    const npc = room.town.npcs?.find((n) => n.id === data.npcId);
+    if (!npc) return { ok: false, error: 'NPC not found.' };
+    if (npc.exchangesUsed >= npc.maxExchanges) {
+      return { ok: false, error: `${npc.name} has nothing more to share this visit.` };
+    }
+
+    const curr = room.town.activeDialogue;
+    if (
+      curr &&
+      curr.phase !== 'idle' &&
+      curr.phase !== 'resolved' &&
+      !(curr.phase === 'lead_recording' && curr.lead?.characterId === char.id)
+    ) {
+      return { ok: false, error: 'Another conversation is already underway.' };
+    }
+
+    let line = data.text?.trim() ?? '';
+    if (!line && data.audioBase64 && this.deps.ai) {
+      try {
+        line = (
+          await this.deps.ai.transcribeAudio(data.audioBase64, data.mimeType ?? 'audio/webm')
+        ).trim();
+      } catch {
+        line = '';
+      }
+    }
+    if (!line && data.attitude) {
+      line =
+        TOWN_NPC_ATTITUDES.find((a) => a.id === data.attitude)?.promptText ??
+        'We ask what rumors are swirling around town.';
+    }
+    if (!line) {
+      return { ok: false, error: 'Say something or tap an attitude chip.' };
+    }
+
+    this.clearDialogueTimer(room);
+    const windowMs = this.deps.npcReactWindowMs ?? TOWN_NPC_REACT_WINDOW_MS;
+    const active: ActiveTownDialogue = {
+      npcId: npc.id,
+      npcName: npc.name,
+      npcRole: npc.role,
+      phase: 'react_window',
+      lead: {
+        characterId: char.id,
+        characterName: char.name,
+        text: line.slice(0, 240),
+        attitude: data.attitude,
+      },
+      reactorCharacterId: null,
+      reactorCharacterName: null,
+      reactor: null,
+      windowExpiresAt: Date.now() + windowMs,
+    };
+    room.town.activeDialogue = active;
+
+    const connectedOthers = Array.from(room.players.values()).some(
+      (p) => p.connected && p.uid !== uid && p.characterId,
+    );
+    if (!connectedOthers) {
+      await this.resolveNpcExchange(room);
+      return { ok: true, transcript: line };
+    }
+
+    this.deps.emitter.broadcastHydrate(room);
+    room.townDialogueTimer = setTimeout(() => {
+      void this.resolveNpcExchange(room);
+    }, windowMs);
+    return { ok: true, transcript: line };
+  }
+
+  startNpcReact(room: ActiveRoom, uid: string): { ok: boolean; error?: string } {
+    const dlg = room.town?.activeDialogue;
+    if (room.status !== 'town' || !dlg || dlg.phase !== 'react_window') {
+      return { ok: false, error: 'No NPC reaction window is open.' };
+    }
+    const player = room.players.get(uid);
+    const char = player?.characterId ? room.characters[player.characterId] : undefined;
+    if (!char) return { ok: false, error: 'Character not found.' };
+    if (dlg.lead?.characterId === char.id) {
+      return { ok: false, error: 'Wait for a teammate to react.' };
+    }
+    if (dlg.reactorCharacterId) {
+      return { ok: false, error: 'Only one teammate can react!' };
+    }
+
+    this.clearDialogueTimer(room);
+    dlg.reactorCharacterId = char.id;
+    dlg.reactorCharacterName = char.name;
+    dlg.phase = 'react_recording';
+    dlg.windowExpiresAt = null;
+    this.deps.emitter.broadcastHydrate(room);
+    return { ok: true };
+  }
+
+  async submitNpcReact(
+    room: ActiveRoom,
+    uid: string,
+    data: { text?: string; audioBase64?: string; mimeType?: string },
+  ): Promise<{ ok: boolean; error?: string }> {
+    const dlg = room.town?.activeDialogue;
+    if (room.status !== 'town' || !dlg || dlg.phase !== 'react_recording') {
+      return { ok: false, error: 'Not currently recording a reaction.' };
+    }
+    const player = room.players.get(uid);
+    const char = player?.characterId ? room.characters[player.characterId] : undefined;
+    if (!char || dlg.reactorCharacterId !== char.id) {
+      return { ok: false, error: 'Only the reacting teammate can submit.' };
+    }
+    let line = data.text?.trim() ?? '';
+    if (!line && data.audioBase64 && this.deps.ai) {
+      try {
+        line = (
+          await this.deps.ai.transcribeAudio(data.audioBase64, data.mimeType ?? 'audio/webm')
+        ).trim();
+      } catch {
+        line = '';
+      }
+    }
+    if (!line) {
+      line = 'I back them up with a sharp look!';
+    }
+    dlg.reactor = {
+      characterId: char.id,
+      characterName: char.name,
+      text: line.slice(0, 200),
+    };
+    await this.resolveNpcExchange(room);
+    return { ok: true };
+  }
+
+  async resolveNpcExchange(room: ActiveRoom): Promise<void> {
+    this.clearDialogueTimer(room);
+    if (!room.town?.activeDialogue || !room.town.activeDialogue.lead) return;
+    const dlg = room.town.activeDialogue;
+    const npc = room.town.npcs?.find((n) => n.id === dlg.npcId);
+    if (!npc) return;
+
+    dlg.phase = 'resolving';
+    dlg.windowExpiresAt = null;
+    this.deps.emitter.broadcastHydrate(room);
+
+    const tier = room.town.tier;
+    const story = room.party ? ensureStoryState(room.party, tier) : null;
+    const promptInput = {
+      npc: {
+        name: npc.name,
+        role: npc.role,
+        personality: npc.personality,
+        exchangesUsed: npc.exchangesUsed,
+      },
+      partyName: room.party?.name ?? 'Rune Masters',
+      tier,
+      storySummary: buildCompactStorySummary(
+        story,
+        null,
+        room.party?.originStory ?? room.originStory,
+      ),
+      brawlUsed: Boolean(room.town.brawlUsed),
+      quests: room.town.quests.map((q) => ({ id: q.id, title: q.title, biomeId: q.biomeId })),
+      lead: {
+        characterName: dlg.lead!.characterName,
+        text: dlg.lead!.text,
+        attitude: dlg.lead!.attitude,
+      },
+      reactor: dlg.reactor
+        ? { characterName: dlg.reactor.characterName, text: dlg.reactor.text }
+        : null,
+    };
+
+    const res = this.deps.ai
+      ? await this.deps.ai.resolveTownNpc(promptInput)
+      : {
+          reply: `${npc.name} leans close over the tankard. "Watch the old crypt road—your foe pays spies in town."`,
+          outcome: 'clue' as const,
+          clueText: `Rumor from ${npc.name}: the Nemesis's agents operate out of the border vaults.`,
+          advancesNemesis: true,
+        };
+
+    // Enforce once-per-Town-visit brawl cap server-side!
+    let outcome = res.outcome;
+    if (outcome === 'brawl' && room.town.brawlUsed) {
+      outcome = 'clue';
+    }
+
+    npc.exchangesUsed = Math.min(npc.maxExchanges, npc.exchangesUsed + 1);
+    npc.lastReply = res.reply;
+    npc.lastOutcome = outcome;
+
+    const nowIso = new Date().toISOString();
+    let outcomeSummary = '';
+
+    if (outcome === 'brawl') {
+      room.town.brawlUsed = true;
+      const reason =
+        res.brawlReason ?? `${dlg.lead!.characterName} sparked a brawl with ${npc.name}!`;
+      outcomeSummary = `Tavern Brawl started! ${reason}`;
+      if (story) {
+        story.chronicle = [
+          ...story.chronicle.slice(-19),
+          {
+            id: randomUUID(),
+            timestamp: nowIso,
+            kind: 'brawl',
+            title: `Brawl with ${npc.name}`,
+            summary: reason,
+          },
+        ];
+      }
+      this.deps.emitter.appendLog(room, {
+        kind: 'narration',
+        speaker: npc.name,
+        text: res.reply,
+      });
+      if (this.deps.ai) {
+        void this.deps.ai
+          .synthesizeSpeech(res.reply)
+          .then((audio) =>
+            this.deps.emitter.emitTts(room, {
+              id: randomUUID(),
+              text: res.reply,
+              audioBase64: audio.audioBase64,
+              mimeType: audio.mimeType,
+            }),
+          )
+          .catch(() => {});
+      }
+      if (this.deps.onTriggerTownBrawl) {
+        await this.deps.onTriggerTownBrawl(room, reason);
+        return;
+      }
+    } else if (outcome === 'quest') {
+      const biomeId: BiomeId = res.biomeId ?? 'lava_vault';
+      const relic = pickUniqueRelicForTier(
+        tier,
+        `${npc.id}:${randomUUID()}`,
+        story?.unlockedRelics ?? [],
+        res.relicName,
+      );
+      const specialQuest: QuestOffer = {
+        id: `special_${randomUUID().slice(0, 8)}`,
+        title: res.questTitle ?? `${npc.name}'s Secret Contract`,
+        hook:
+          res.questHook ??
+          `Uncovered during a conversation with ${npc.name}. Clear the vault to claim ${relic.name}!`,
+        biome: BIOME_LABELS[biomeId],
+        biomeId,
+        tier,
+        recommendedDuration: 60,
+        difficulty: room.difficulty,
+        bossTeaser: `Defeat the vault guardian to claim ${relic.name}.`,
+        isSpecial: true,
+        uniqueReward: relic,
+        sourceNpcName: npc.name,
+      };
+      room.town.quests.unshift(specialQuest);
+      if (story) {
+        story.specialQuests = [specialQuest, ...story.specialQuests.slice(0, 2)];
+        story.chronicle = [
+          ...story.chronicle.slice(-19),
+          {
+            id: randomUUID(),
+            timestamp: nowIso,
+            kind: 'quest',
+            title: `Unlocked Quest: ${specialQuest.title}`,
+            summary: `Reward: ${relic.name} (from ${npc.name})`,
+          },
+        ];
+      }
+      outcomeSummary = `New Quest unlocked: "${specialQuest.title}" (Unique Relic: ${relic.name})!`;
+    } else if (outcome === 'clue') {
+      const clueText =
+        res.clueText ??
+        `${npc.name}'s tip: watch the hidden shrines tied to ${story?.nemesis.name ?? 'your Nemesis'}.`;
+      const targetQuest =
+        (res.targetQuestId ? room.town.quests.find((q) => q.id === res.targetQuestId) : undefined) ??
+        room.town.quests[0];
+      if (targetQuest) {
+        targetQuest.clues = Array.from(new Set([...(targetQuest.clues ?? []), clueText]));
+      }
+      if (story) {
+        story.activeClues = [
+          ...story.activeClues.slice(-7),
+          {
+            id: randomUUID(),
+            text: clueText,
+            targetQuestId: targetQuest?.id,
+            advancesNemesis: res.advancesNemesis ?? true,
+            source: 'town_npc',
+            createdAt: nowIso,
+          },
+        ];
+        if (res.advancesNemesis ?? true) {
+          story.nemesis.trailProgress = Math.min(
+            story.nemesis.trailThreshold,
+            story.nemesis.trailProgress + 1,
+          );
+        }
+        story.chronicle = [
+          ...story.chronicle.slice(-19),
+          {
+            id: randomUUID(),
+            timestamp: nowIso,
+            kind: 'clue',
+            title: `Clue from ${npc.name}`,
+            summary: clueText,
+          },
+        ];
+        // Refresh Nemesis Showdown offer immediately if threshold reached!
+        if (story.nemesis.trailProgress >= story.nemesis.trailThreshold) {
+          const showdownId = `nemesis_showdown_${story.nemesis.id}`;
+          if (!room.town.quests.some((q) => q.id === showdownId)) {
+            const trophy = pickUniqueRelicForTier(
+              tier,
+              `${story.nemesis.id}:trophy`,
+              story.unlockedRelics,
+            );
+            room.town.quests.unshift({
+              id: showdownId,
+              title: `Showdown: ${story.nemesis.name} ${story.nemesis.title}`,
+              hook: `${story.nemesis.motive} Tracked down!`,
+              biome: BIOME_LABELS[story.nemesis.biomeId],
+              biomeId: story.nemesis.biomeId,
+              tier,
+              recommendedDuration: 60,
+              difficulty: room.difficulty,
+              bossTeaser: `End ${story.nemesis.name}'s reign!`,
+              isSpecial: true,
+              isNemesisShowdown: true,
+              uniqueReward: trophy,
+            });
+          }
+        }
+      }
+      outcomeSummary = `Clue learned${res.advancesNemesis !== false ? ' (+1 Nemesis Trail)' : ''}: ${clueText}`;
+    } else {
+      outcomeSummary = `${npc.name} shared a word of caution.`;
+    }
+
+    dlg.phase = 'resolved';
+    dlg.lastReply = res.reply;
+    dlg.lastOutcome = outcome;
+    dlg.outcomeSummary = outcomeSummary;
+
+    this.deps.emitter.appendLog(room, {
+      kind: 'narration',
+      speaker: npc.name,
+      text: `${res.reply}${outcomeSummary ? ` [${outcomeSummary}]` : ''}`,
+    });
+    if (this.deps.ai) {
+      void this.deps.ai
+        .synthesizeSpeech(res.reply)
+        .then((audio) =>
+          this.deps.emitter.emitTts(room, {
+            id: randomUUID(),
+            text: res.reply,
+            audioBase64: audio.audioBase64,
+            mimeType: audio.mimeType,
+          }),
+        )
+        .catch(() => {});
+    }
+
+    await this.deps.emitter.persist(room);
+    this.deps.emitter.broadcastHydrate(room);
+  }
+
+  closeNpcDialogue(room: ActiveRoom): { ok: boolean } {
+    this.clearDialogueTimer(room);
+    if (room.town) {
+      room.town.activeDialogue = null;
+      this.deps.emitter.broadcastHydrate(room);
+    }
+    return { ok: true };
+  }
+
   async embark(
     room: ActiveRoom,
     uid: string,
-    launchDungeon: (
-      questTitle?: string,
-      questHook?: string,
-      questBiome?: BiomeId,
-    ) => Promise<{ ok: boolean; error?: string }>,
+    launchDungeon: (quest?: QuestOffer) => Promise<{ ok: boolean; error?: string }>,
   ): Promise<{ ok: boolean; error?: string }> {
     if (room.status !== 'town' || !room.town) {
       return { ok: false, error: 'Not currently in Town Hub.' };
@@ -398,6 +952,7 @@ export class TownController {
       return { ok: false, error: 'All players in Town must mark Ready before embarking.' };
     }
 
+    this.clearDialogueTimer(room);
     const quest = room.town.quests.find((q) => q.id === room.town?.selectedQuestId);
     room.targetDurationMinutes = room.town.selectedDuration;
     room.difficulty = room.town.selectedDifficulty;
@@ -406,6 +961,6 @@ export class TownController {
       room.party.townState.shopSeed = randomUUID();
     }
     room.town = null;
-    return launchDungeon(quest?.title, quest?.hook, quest?.biomeId);
+    return launchDungeon(quest);
   }
 }

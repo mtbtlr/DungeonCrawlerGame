@@ -1,9 +1,9 @@
-import type { BiomeId } from '@dungeon/shared';
+import type { ArenaBiomeId } from '@dungeon/shared';
 
 export type AmbientParticleKind = 'dust' | 'ember' | 'snow' | 'spore' | 'star';
 
 export interface BiomePalette {
-  id: BiomeId;
+  id: ArenaBiomeId;
   label: string;
   bgFill: string;
   floorA: string;
@@ -49,7 +49,7 @@ export interface BiomePalette {
   };
 }
 
-export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
+export const BIOME_PALETTES: Record<ArenaBiomeId, BiomePalette> = {
   sunken_crypt: {
     id: 'sunken_crypt',
     label: 'Sunken Crypt',
@@ -280,9 +280,55 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
       size: 2,
     },
   },
+  tavern_brawl: {
+    id: 'tavern_brawl',
+    label: 'The Crimson Hearth',
+    bgFill: '#140c08',
+    floorA: '#4d3221',
+    floorB: '#442b1c',
+    floorInnerA: '#573a27',
+    floorInnerB: '#4d3322',
+    floorHighlightA: '#6e4a32',
+    floorHighlightB: '#63422c',
+    floorShadow: '#2b1b11',
+    crack: '#2e1c12',
+    accentA: '#6e472c',
+    accentB: '#b88246',
+    wallBg: '#1c100a',
+    wallCap: '#6e4930',
+    wallCapHi: '#8c6040',
+    wallCapShade: '#3d2618',
+    brickA: '#523420',
+    brickB: '#5c3b25',
+    brickC: '#452b1b',
+    brickD: '#543622',
+    brickE: '#3d2617',
+    brickHiA: '#784e32',
+    brickHiB: '#85583a',
+    brickHiC: '#6e472d',
+    doorArch: '#6b472f',
+    doorFrame: '#29180f',
+    doorPlank: '#7a4b26',
+    doorSeam: '#4f2f16',
+    bossDoorPlank: '#7a2520',
+    bossDoorSeam: '#4a1512',
+    bossSigil: '#ffbe55',
+    torchOuter: '#ff8e24',
+    torchMid: '#ffd05c',
+    torchCore: '#fff7d4',
+    torchGlowRgb: '255, 190, 96',
+    particle: {
+      kind: 'dust',
+      colors: ['rgba(255, 224, 150, 0.42)', 'rgba(220, 175, 110, 0.28)'],
+      vx: 5,
+      vy: -5,
+      count: 22,
+      size: 2,
+    },
+  },
 };
 
-export function getBiomePalette(biomeId?: BiomeId): BiomePalette {
+export function getBiomePalette(biomeId?: ArenaBiomeId): BiomePalette {
   if (biomeId && BIOME_PALETTES[biomeId]) {
     return BIOME_PALETTES[biomeId];
   }

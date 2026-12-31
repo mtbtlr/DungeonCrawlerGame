@@ -47,6 +47,9 @@ This file captures gameplay, visual, and platform ideas queued beyond the Milest
 - **Branching Maze Dungeons & Upper-Right Minimap**: Replace linear room chains with AI-generated branching maze boards paired with a fog-of-war minimap in the upper right showing visited rooms; vary room types across monster encounters, treasure vaults, trap chambers, and story/lore rooms that deepen the dungeon narrative.
 - **Party Origin Story & Shared Lore**: Let players enter a campaign with a generated or collaborative opening story establishing the party's lore and why the heroes gathered together.
 - **Mechanical Exploration Outcomes (Temp Buffs, Permanent Gear Enchantments & Curses)**: Make narrative skill-check outcomes (such as drawing power from an arcane monument) apply real gameplay effects instead of flavor text alone—supporting temporary combat/stat buffs, permanent weapon or armor enchantments/modifications, and risk/reward curses on weapons or armor when risky interactions fail or backfire.
+- **High-Def TV Graphics Uplevel**: Upgrade dungeon tiles, hero/monster sprites, props, and visual effects to higher-detail art and sharper rendering so the main board looks crisp rather than overly blocky on high-definition TVs.
+- **Ongoing Story Progression**: Ensure the campaign and dungeon narrative actively unfolds and evolves room-by-room and across dungeons—tracking discoveries, party choices, and escalating plot beats so each crawl feels like a progressing story rather than disconnected encounters.
+- **Varied Room Sizes & Room Modifiers**: Make dungeon rooms feel genuinely distinct by varying room dimensions/shapes (tight corridors, wide halls, multi-pillar chambers) and introducing room variables/modifiers (e.g., lighting/visibility, terrain hazards, cover layouts, elemental or environmental effects, and varied encounter compositions).
 
 ---
 

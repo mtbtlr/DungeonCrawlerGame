@@ -287,6 +287,26 @@ export function drawPropSprite(
     px(ctx, x, y, u, 3, 9, 18, 3, '#7b7196');
     px(ctx, x, y, u, 8, 4, 8, 5, '#a463ff');
     px(ctx, x, y, u, 10, 5, 4, 3, '#e9d6ff');
+  } else if (prop.kind === 'table') {
+    // Warm oak tavern table with pewter mug
+    px(ctx, x, y, u, 2, 16, 20, 5, 'rgba(0,0,0,0.4)');
+    px(ctx, x, y, u, 4, 14, 3, 7, '#3b2415');
+    px(ctx, x, y, u, 17, 14, 3, 7, '#3b2415');
+    px(ctx, x, y, u, 1, 7, 22, 9, '#6e4526');
+    px(ctx, x, y, u, 2, 8, 20, 6, '#946138');
+    px(ctx, x, y, u, 2, 8, 20, 1, '#ba814f');
+    // Foam-topped tankard
+    px(ctx, x, y, u, 15, 5, 4, 5, '#a8b0bc');
+    px(ctx, x, y, u, 15, 5, 4, 1, '#fff5cc');
+  } else if (prop.kind === 'barrel') {
+    // Iron-banded oak ale cask
+    px(ctx, x, y, u, 5, 18, 14, 3, 'rgba(0,0,0,0.42)');
+    px(ctx, x, y, u, 5, 6, 14, 14, '#6b3e1f');
+    px(ctx, x, y, u, 7, 6, 10, 14, '#87512a');
+    px(ctx, x, y, u, 5, 9, 14, 2, '#3d4552');
+    px(ctx, x, y, u, 5, 15, 14, 2, '#3d4552');
+    px(ctx, x, y, u, 6, 4, 12, 3, '#a86b38');
+    px(ctx, x, y, u, 8, 5, 8, 1, '#c98a50');
   } else {
     px(ctx, x, y, u, 4, 12, 7, 7, '#5a5270');
     px(ctx, x, y, u, 10, 14, 9, 6, '#484159');

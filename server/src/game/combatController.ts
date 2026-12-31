@@ -42,6 +42,7 @@ export interface CombatControllerDeps {
   emitter: RoomEmitter;
   rng?: Rng;
   actionDelayMs?: number;
+  onTownBrawlEnd?: (room: ActiveRoom, won: boolean) => Promise<void>;
 }
 
 /**
@@ -1187,6 +1188,28 @@ export class CombatController {
 
   private async handleWipe(room: ActiveRoom): Promise<void> {
     if (!room.combat) return;
+    if (room.isTownBrawl) {
+      room.isTownBrawl = false;
+      room.combat = null;
+      room.dungeonGraph = null;
+      room.currentRoomId = null;
+      for (const c of Object.values(room.characters)) {
+        c.currentHp = Math.max(1, c.currentHp);
+      }
+      room.status = 'town';
+      this.deps.emitter.appendLog(room, {
+        kind: 'combat',
+        speaker: 'DM',
+        text: 'Tossed out into the tavern alley at 1 HP — stumble back to the Crimson Hearth Inn to recover! (No campaign wipe.)',
+      });
+      if (this.deps.onTownBrawlEnd) {
+        await this.deps.onTownBrawlEnd(room, false);
+      }
+      this.deps.emitter.emitCombatState(room);
+      await this.deps.emitter.persist(room);
+      this.deps.emitter.broadcastHydrate(room);
+      return;
+    }
     room.combat.phase = 'wipe';
     room.status = 'wipe';
     this.deps.emitter.appendLog(room, {
@@ -1220,6 +1243,38 @@ export class CombatController {
       rng: this.rng,
     });
     combat.victorySummary = summary;
+
+    if (room.isTownBrawl) {
+      const tier = getPartyTier(
+        Math.max(
+          1,
+          Math.round(
+            Object.values(room.characters).reduce((s, c) => s + c.level, 0) /
+              Math.max(1, Object.values(room.characters).length),
+          ),
+        ),
+      );
+      const bonusGold = 20 * tier;
+      for (const c of Object.values(room.characters)) {
+        c.gold += bonusGold;
+      }
+      room.isTownBrawl = false;
+      room.combat = null;
+      room.dungeonGraph = null;
+      room.currentRoomId = null;
+      room.status = 'town';
+      this.deps.emitter.appendLog(room, {
+        kind: 'loot',
+        text: `Tavern Brawl won! Claimed ${bonusGold}g bonus each and forced your rival to spill a secret.`,
+      });
+      if (this.deps.onTownBrawlEnd) {
+        await this.deps.onTownBrawlEnd(room, true);
+      }
+      this.deps.emitter.emitCombatState(room);
+      await this.deps.emitter.persist(room);
+      this.deps.emitter.broadcastHydrate(room);
+      return;
+    }
 
     if (room.dungeonGraph && room.currentRoomId && !combat.isAmbush) {
       const dungeonRoom = room.dungeonGraph.rooms[room.currentRoomId];
